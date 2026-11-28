@@ -84,11 +84,18 @@ def ingest_document(
         },
     )
     event_payload = event.model_dump(mode="json")
+    # O core primeiro, o evento depois (AR-66): no 409 de duplicado não sobra evento
+    # nem original órfão. Em `failed` (rede/timeout) o core pode ter criado o
+    # documento, então o evento é publicado do mesmo jeito.
+    try:
+        core_sync_status = _sync_document_received_to_core(
+            event_payload, tenant_slug=tenant_slug, skip_auto_process=skip_auto_process
+        )
+    except DuplicateDocumentError:
+        _discard_original(storage, stored.uri, tenant_id, document_id)
+        raise
     event_bus_from_env(settings.local_event_dir).publish(
         "document.received", event_payload
-    )
-    core_sync_status = _sync_document_received_to_core(
-        event_payload, tenant_slug=tenant_slug, skip_auto_process=skip_auto_process
     )
     log_event(
         logger,
@@ -112,6 +119,21 @@ def ingest_document(
         "channel": channel,
         "core_sync_status": core_sync_status,
     }
+
+
+def _discard_original(storage, uri: str, tenant_id: str, document_id) -> None:  # noqa: ANN001
+    """Apaga o original de um upload que o core recusou como duplicado.
+
+    A chave usa o `document_id` novo, que nenhum documento do core referencia.
+    Uma falha aqui só vai para o log: o 409 segue para quem chamou.
+    """
+    try:
+        storage.delete(uri)
+    except Exception:
+        logger.exception(
+            "document_duplicate_original_delete_failed",
+            extra={"tenant_id": tenant_id, "document_id": str(document_id), "uri": uri},
+        )
 
 
 def _sync_document_received_to_core(

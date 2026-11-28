@@ -205,7 +205,8 @@ class RetryStepTests(_RoutesTestCase):
         }
         assert job.step == Step.EXTRACTION
         assert job.triggered_by == "operator"
-        assert job.payload == {"run_name": "retry_extraction"}
+        # AR-33: o retry força a etapa, mesmo com o resultado já gravado.
+        assert job.payload == {"run_name": "retry_extraction", "force": True}
 
     @QUEUE
     def test_second_retry_of_the_same_step_is_409_with_the_active_job(self) -> None:

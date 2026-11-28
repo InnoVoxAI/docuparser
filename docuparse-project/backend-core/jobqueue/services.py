@@ -26,6 +26,12 @@ _ACTIVE = "('queued', 'running')"
 # (padrão `document_processing`). O retry de etapa usa `retry_<step>`.
 RUN_NAME_KEY = "run_name"
 
+# Chave do payload que manda refazer a etapa mesmo com o resultado já gravado
+# (AR-33): sem ela, o `ocr` com texto no storage e a `extraction` concluída
+# terminam sem chamar o serviço pago. O reprocess e o retry de etapa a mandam, e
+# o `ocr` a repassa à extração encadeada.
+FORCE_KEY = "force"
+
 
 def queue_mode() -> bool:
     """True quando as rotas devem enfileirar em vez de usar o pool em memória.

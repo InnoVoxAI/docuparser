@@ -3,12 +3,29 @@ from __future__ import annotations
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 
 # Fixed UUID used as the singleton pk for per-schema settings models (IntegrationSettings,
 # OCRSettings, EmailSettings). Each tenant schema has exactly one row with this id.
 SETTINGS_SINGLETON_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+class DocumentStatusChanged(Exception):
+    """O status do documento não é o que quem ia gravar esperava (AR-33).
+
+    Ex.: alguém aprovou ou rejeitou o documento enquanto o OCR ou a extração da
+    fila rodava. O worker termina o job como `cancelled`, sem sobrescrever.
+    """
+
+    def __init__(self, document_id, current: str, expected) -> None:
+        self.document_id = document_id
+        self.current = current
+        self.expected = tuple(sorted(expected))
+        super().__init__(
+            f"Documento {document_id} está em {current}; esperado um de "
+            f"{', '.join(self.expected)}"
+        )
 
 
 def default_openrouter_fallback_model() -> str:
@@ -84,6 +101,35 @@ class Document(TimeStampedModel):
     def transition_to(self, status: str) -> None:
         self.status = status
         self.save(update_fields=["status", "updated_at"])
+
+    def lock_expecting(self, expected_from) -> str:
+        """Trava a linha (`select_for_update`) e confere o status atual.
+
+        Levanta `DocumentStatusChanged` se ele não estiver em `expected_from`
+        (um status ou uma coleção). Precisa de uma transação aberta: a trava vale
+        até o commit dela. Atualiza `self.status` e devolve o status lido.
+        """
+        expected = (
+            {expected_from} if isinstance(expected_from, str) else set(expected_from)
+        )
+        current = (
+            type(self)
+            .objects.select_for_update()
+            .values_list("status", flat=True)
+            .get(pk=self.pk)
+        )
+        if current not in expected:
+            raise DocumentStatusChanged(self.pk, current, expected)
+        self.status = current
+        return current
+
+    def transition_locked(self, expected_from, status: str) -> None:
+        """`transition_to` com trava: só passa para `status` se o status atual
+        estiver em `expected_from`; senão, levanta `DocumentStatusChanged` sem
+        gravar nada. Usada pelo worker da fila (AR-33)."""
+        with transaction.atomic():
+            self.lock_expecting(expected_from)
+            self.transition_to(status)
 
 
 class PaymentProcess(TimeStampedModel):

@@ -52,16 +52,45 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 17ª sessão)
+## Próxima sessão (estado em 2026-11-28, 18ª sessão)
 
 **Ritmo pedido pelo usuário:** uma AR-* por sessão, não uma fase inteira.
 
 Já estão em `dev`: AR-01, AR-02, AR-03 (código, #73), AR-04 (imagem e compose), AR-07 (#75),
 AR-20, AR-21 (#77), AR-23 (#76), AR-24, AR-25, AR-26 (código do sweeper, #78), AR-27 (#79), AR-10 (código, #80), AR-11 (docs, #81; o k8s segue em
 `chore/docuparser-worker-flags-off` @ ac61b87, sem push), AR-12 (#82), AR-13 (#83), AR-14 (#84), AR-30 (#86),
-AR-32 (#87), AR-05 (código, #88), AR-70 (sed da tag no CI, #89) e AR-31 (commit direto em `dev`,
-17ª sessão).
+AR-32 (#87), AR-05 (código, #88), AR-70 (sed da tag no CI, #89), AR-31 (commit direto em `dev`,
+17ª sessão) e AR-33 (commit direto em `dev`, 18ª sessão).
 **A fase 1 está encerrada.**
+
+**AR-33 feito (18ª sessão)**, commitado direto em `dev`. Desenho aprovado com as cinco
+recomendações. Tudo vale só em `queue`, menos o duplicado por sha256, que vale nos dois modos.
+Detalhes em "Como ficou" no AR-33 do tasks.md e em `docs/TECHNICAL.md`, "Fila durável". O que o
+AR-34 precisa saber:
+- `dispatch.precheck` roda antes do `@task`. O `ocr` com o texto no storage (um HEAD) e a
+  `extraction` `completed` terminam `done` sem chamar o serviço pago. `payload["force"]`
+  (`services.FORCE_KEY`) desliga as duas checagens. O reprocess e o retry de etapa em fila mandam
+  `force`, e o `ocr` forçado o repassa à extração encadeada. **O backfill
+  `enqueue_pending_documents` do AR-34 pode enfileirar sem `force`**: um documento que já tem OCR
+  pula direto para a extração.
+- Documento fora dos status permitidos (`ocr_processor.OCR_JOB_EXPECTED_FROM` /
+  `EXTRACTION_JOB_EXPECTED_FROM`), antes ou durante a chamada, encerra o job como `cancelled`
+  (`DocumentStatusChanged`). A gravação final da fila usa `Document.lock_expecting` num `atomic`.
+- **Efeito da falha definitiva** em `jobqueue/effects.py:apply_failure_effect`, chamado no
+  `_finalize`, na transação do `failed` e só se a guarda `locked_by` pegou. **A recuperação por
+  heartbeat do AR-34 deve chamar o mesmo `apply_failure_effect`** quando esgotar as tentativas
+  (`error_type=HeartbeatLost`). O `erp_dispatch` sem heartbeat vira `ERP_FAILED` por esse caminho,
+  e só se o documento ainda estiver em ERP_INTEGRATION_REQUESTED.
+- Um erro ao gravar o efeito desfaz o `failed`, e o job fica `running` até o AR-34 recuperá-lo.
+- O modo thread **não** ganhou o efeito: segue deixando RECEIVED, e o sweeper fecha. Some no AR-34.
+- Duplicado: `event_consumers._reject_duplicate` usa advisory lock por `(schema, sha256)` e
+  `exists`, em qualquer status. Sem sha256 (o contrato aceita `None`, não `""`), vale o nome.
+- O primeiro `TransactionTestCase` com tenant real está em `documents/tests/test_duplicate_sha256.py`
+  (cria o tenant no `setUp` e o derruba no `tearDown` com `delete(force_drop=True)`). Use-o de
+  modelo para os testes de recuperação do AR-34.
+- Nos testes do worker, o OCR mockado não muda o status. Para rodar a extração, ponha o documento
+  em OCR_COMPLETED (`_TenantJobTestCase._set_status`). Dentro de um job, não use `_in_tenant` num
+  side effect: ele volta o schema para o `public` no meio do job.
 
 **AR-31 feito (17ª sessão)**, commitado direto em `dev` a pedido do usuário (único desenvolvedor;
 a regra "branch, não `dev`" deixou de valer para ele). As rotas enfileiram quando
@@ -76,8 +105,8 @@ até o AR-34/35. Resumo (detalhes em "Como ficou" no AR-31 do tasks.md e em `doc
 - Nome do run: `payload["run_name"]` (`retry_<step>`), lido em `jobqueue/dispatch.py:run_name_for`
   e herdado pela extração encadeada. **O `retry_ocr` em fila encadeia a extração** (decisão do
   usuário).
-- O reprocess já manda `payload={"force": true}`. **O AR-33 precisa lê-lo** (OCR idempotente
-  com exceção para o `force`). Até lá, o job `ocr` sempre chama o backend-ocr.
+- O reprocess já manda `payload={"force": true}`, e o AR-33 o lê (OCR idempotente com exceção
+  para o `force`).
 - O front não mudou. Em `queue`, o texto novo do reprocess só aparece num refresh seguinte.
 
 **AR-05 e o CronJob do sweeper (AR-70).** O código e o CI já estão em `dev`; falta o repo k8s:
@@ -212,9 +241,10 @@ agente faz o commit na branch, a partir de `dev`, e o usuário abre o PR. Ao fim
 entregar um prompt pronto para a próxima tarefa.
 
 Por onde continuar, em ordem:
-1. **AR-33** (idempotência por `(documento, etapa)`, `transition_locked`, efeito da falha definitiva
-   no documento e duplicado por sha256), depois AR-34 e AR-35, uma por sessão, conforme o tasks.md.
-   AR-30, AR-31 e AR-32 já estão em `dev`. O deploy da fase 2 segue a ordem do AR-35.
+1. **AR-34** (recuperação por heartbeat, backfill `enqueue_pending_documents`, fim do pool e da
+   flag, gunicorn com mais de 1 worker e o CronJob do sweeper em 30 min), depois o AR-35, uma por
+   sessão, conforme o tasks.md. AR-30 a AR-33 já estão em `dev`. O deploy da fase 2 segue a ordem
+   do AR-35.
 2. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
    acabaram:
    a. gerar a tag a partir de `dev` (já com o AR-05, #88, e o AR-70, #89). Desde o AR-21, o push em main/staging só faz o build

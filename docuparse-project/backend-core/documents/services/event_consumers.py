@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from django.db import transaction
+from django.db import connection, transaction
 from docuparse_events import extract_trace_link
 from docuparse_observability import log_event
 from events import (
@@ -51,6 +51,37 @@ class DuplicateDocumentError(Exception):
         super().__init__(f"O Documento '{filename}' já existe!")
 
 
+def _reject_duplicate(sha256: str, filename: str) -> None:
+    """Levanta `DuplicateDocumentError` se o arquivo já existe no tenant (AR-33).
+
+    Com sha256, o duplicado é pelo conteúdo, em qualquer status: o mesmo arquivo
+    com outro nome é duplicado, e arquivos diferentes com o mesmo nome não são.
+    `pg_advisory_xact_lock` por `(schema, sha256)` serializa dois envios
+    concorrentes do mesmo arquivo. A trava vale até o commit da transação
+    externa (no modo fila, o `atomic` da view, que também enfileira o OCR), então
+    o segundo envio espera o primeiro commitar e o vê. Sem índice único: seria
+    migration em tabela existente, e prod pode já ter duplicados.
+
+    Sem sha256, cai para a checagem antiga por nome do arquivo, sem trava.
+    """
+    if sha256:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtext(%s || ':' || %s))",
+                [connection.schema_name, sha256],
+            )
+        existing_name = (
+            Document.objects.filter(sha256=sha256)
+            .values_list("original_filename", flat=True)
+            .first()
+        )
+        if existing_name is not None:
+            raise DuplicateDocumentError(existing_name or filename)
+        return
+    if filename and Document.objects.filter(original_filename=filename).exists():
+        raise DuplicateDocumentError(filename)
+
+
 @_traced_consumer("document.received process")
 def consume_document_received(payload: dict[str, Any]) -> Document:
     event = DocumentReceivedEvent.model_validate(payload)
@@ -61,8 +92,7 @@ def consume_document_received(payload: dict[str, Any]) -> Document:
 
         sha256 = event.data.file.sha256 or ""
         filename = event.data.file.filename
-        if filename and Document.objects.filter(original_filename=filename).exists():
-            raise DuplicateDocumentError(filename)
+        _reject_duplicate(sha256, filename)
 
         document, _ = Document.objects.get_or_create(
             id=event.document_id,

@@ -55,6 +55,18 @@ Detalhamento em `docs/architecture-review-2026-11/tasks.md` (fase 2, em `dev` de
 - [fato] Frontend sem mudança: o reprocess (`useDocumentMutations.ts`) ignora o corpo e recarrega a lista; o retry de etapa não tem chamador no front.
 - [fato] Testes: `jobqueue/tests/test_enqueue.py` (rollback forçado, evento repetido, 409, 202), run_name em `test_worker.py`, `QueueModeTests` em `test_erp_flow.py` (o worker envia ao ERP), retry em fila de ponta a ponta em `test_process_dashboard_api.py`, `core/tests/test_env.py`.
 
+## AR-33 implementado (2026-11-28, commit direto em `dev`)
+- [decisao] Pré-checagem `jobqueue/dispatch.py:precheck` antes do `@task` e fora do run: `ocr` com `raw_text_uri` e objeto no storage (um HEAD no S3; erro = ausente) não chama o backend-ocr, só leva RECEIVED/OCR_FAILED a OCR_COMPLETED; `extraction` com `metadata.extraction.state=="completed"` termina `done`. `payload["force"]` (`services.FORCE_KEY`) desliga as duas.
+- [decisao] O retry de etapa em fila manda `force` implícito, e o `ocr` forçado repassa o `force` à extração encadeada. Sem isso, o reprocess deixaria a extração antiga sobre o texto novo.
+- [decisao] Status permitidos: `ocr` em RECEIVED, OCR_FAILED, OCR_COMPLETED, VALIDATION_PENDING; `extraction` em OCR_COMPLETED, VALIDATION_PENDING (`ocr_processor.*_JOB_EXPECTED_FROM`). Fora disso, ou se mudar durante a chamada paga, o job vira `cancelled` (`DocumentStatusChanged`), sem gravar. Trava em `Document.lock_expecting` / `transition_locked`. Só a fila trava; thread e endpoints síncronos não mudam.
+- [decisao] O efeito da falha definitiva fica em `jobqueue/effects.py:apply_failure_effect`, no `_finalize`, na mesma transação do `failed` e só com a guarda `locked_by` ok. `ocr` → OCR_FAILED (de RECEIVED/OCR_FAILED) + `metadata.processing_error` com job_id/attempts; `extraction` → state failed; `erp_dispatch` → `apply_outcome("erp.failed")` retentável/outcome_unknown, só em ERP_INTEGRATION_REQUESTED. O reaper do AR-34 deve reusar essa função.
+- [decisao] Modo thread **não** ganhou o efeito (some no AR-34; o sweeper cobre).
+- [decisao] Duplicado por sha256 (`event_consumers._reject_duplicate`): `pg_advisory_xact_lock(hashtext(schema||':'||sha256))` + exists, em qualquer status (inclusive REJECTED). Sem sha256, vale o nome. Validado pelo usuário: o mesmo arquivo com outro nome é duplicado, e o mesmo nome com conteúdo diferente não é.
+- [fato] O contrato `DocumentReceivedEvent` aceita sha256 `None`, mas não `""` (min_length=64).
+- [fato] O primeiro `TransactionTestCase` com tenant real está em `documents/tests/test_duplicate_sha256.py` (`delete(force_drop=True)` no tearDown).
+- [bug] Num side effect de mock dentro de um job, `_in_tenant` volta o schema para o `public` no meio do job ("relation documents_document does not exist"). Atualize direto, porque o tenant já está setado.
+- [fato] Testes: `jobqueue/tests/test_idempotency.py` 22, `test_duplicate_sha256.py` 7.
+
 ## Plano
 Ordem: AR-30 → (AR-31 ∥ AR-32) → AR-33 → AR-34 → AR-35; AR-36 no fim. Flag `DOCUPARSE_PROCESSING_MODE=thread|queue` até o AR-34, que remove o pool, libera gunicorn com mais de 1 worker e muda o CronJob do sweeper para 30 min / `--older-than-minutes 60`. O AR-35 cria `docuparser-core-worker` (args worker, liveness por exec em `/tmp/worker-alive`, grace de 360 s, resources iguais ao web do AR-05) em `docuparser-core/`, para pegar o sed da tag.
 

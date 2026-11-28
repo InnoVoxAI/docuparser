@@ -371,9 +371,7 @@ def build_pipeline_detail(document: Document) -> dict[str, Any]:
         .select_related("orchestration_run")
         .order_by("task_name", "-created_at")
     )
-    executions_by_step: dict[str, list[TaskExecution]] = {
-        key: [] for key in STEP_ORDER
-    }
+    executions_by_step: dict[str, list[TaskExecution]] = {key: [] for key in STEP_ORDER}
     for task in tasks:
         if task.task_name in executions_by_step:
             executions_by_step[task.task_name].append(task)
@@ -590,13 +588,15 @@ def enqueue_retry_step(document_id, step: str, *, triggered_by: str):
     """Modo fila (AR-31): enfileira o retry da etapa e devolve o `ProcessingJob`.
 
     O worker abre o run `retry_<step>` (via `payload["run_name"]`), e o retry de
-    `ocr` encadeia a extração no mesmo run. Recusa com 409 se o documento já tem
+    `ocr` encadeia a extração no mesmo run. O retry vai com `payload["force"]`
+    (AR-33): quem pede para repetir quer rodar de novo, mesmo com o resultado já
+    gravado, e o `force` do OCR passa à extração encadeada. Recusa com 409 se o documento já tem
     um job ativo de OCR ou de extração, como a checagem por run RUNNING do modo
     thread recusava durante o `document_processing`. A constraint parcial do
     `ProcessingJob` cobre a corrida entre dois retries da mesma etapa.
     """
     from django.db import transaction
-    from jobqueue.services import RUN_NAME_KEY, active_job, enqueue
+    from jobqueue.services import FORCE_KEY, RUN_NAME_KEY, active_job, enqueue
 
     if step not in RETRYABLE_STEPS:
         raise ValueError(f"step '{step}' is not retryable")
@@ -611,7 +611,7 @@ def enqueue_retry_step(document_id, step: str, *, triggered_by: str):
             document_id,
             step,
             triggered_by=triggered_by,
-            payload={RUN_NAME_KEY: f"retry_{step}"},
+            payload={RUN_NAME_KEY: f"retry_{step}", FORCE_KEY: True},
         )
         if not created:
             raise RetryAlreadyRunningError(
@@ -646,10 +646,14 @@ def retry_step(document_id, step: str, *, triggered_by: str):
     if step not in RETRYABLE_STEPS:
         raise ValueError(f"step '{step}' is not retryable")
 
-    already_running = OrchestrationRun.objects.filter(
-        document_id=document_id,
-        status=OrchestrationRun.Status.RUNNING,
-    ).filter(Q(name="document_processing") | Q(name=f"retry_{step}")).exists()
+    already_running = (
+        OrchestrationRun.objects.filter(
+            document_id=document_id,
+            status=OrchestrationRun.Status.RUNNING,
+        )
+        .filter(Q(name="document_processing") | Q(name=f"retry_{step}"))
+        .exists()
+    )
     if already_running:
         raise RetryAlreadyRunningError(_already_running_message(step))
 

@@ -438,7 +438,8 @@ class _ReprocessConflict(Exception):
 def _enqueue_reprocess_ocr(document) -> Response:
     """Modo fila: volta o rejeitado para RECEIVED e enfileira um OCR forçado.
 
-    O `force` só passa a valer no AR-33 (OCR idempotente). Com OCR ou extração
+    O `force` faz o worker chamar o backend-ocr mesmo com o texto já no storage, e
+    passa à extração encadeada (AR-33). Com OCR ou extração
     já ativos, responde 409 e a transição é desfeita junto (rollback).
     """
     try:

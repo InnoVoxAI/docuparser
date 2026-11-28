@@ -371,6 +371,43 @@ comportamento.
 - **Testes:** `jobqueue/tests/test_idempotency.py`, `documents/tests/test_duplicate_sha256.py`
   (duas conexões), ajustes em `test_classification_pipeline.py`.
 - **Depende de:** AR-32.
+- **Como ficou (2026-11-28, commit em `dev`):** desenho aprovado pelo usuário, com as cinco
+  recomendações.
+  (1) **Pré-checagem** em `jobqueue/dispatch.py:precheck`, antes do `@task` e fora do run (um job
+  pulado não grava `TaskExecution`). Documento inexistente segue para o `@task`, que falha como antes.
+  (2) **Status permitidos** (`ocr_processor.OCR_JOB_EXPECTED_FROM` / `EXTRACTION_JOB_EXPECTED_FROM`):
+  `ocr` em RECEIVED, OCR_FAILED, OCR_COMPLETED ou VALIDATION_PENDING; `extraction` em OCR_COMPLETED ou
+  VALIDATION_PENDING. Fora disso, o job termina `cancelled` (`last_error_type=DocumentStatusChanged`),
+  sem efeito nem encadeamento.
+  (3) **Trava:** `Document.lock_expecting(expected_from)` (`select_for_update` + conferência, levanta
+  `DocumentStatusChanged`) e `Document.transition_locked(expected_from, status)`. Só a fila trava:
+  `ocr_job_task`/`extraction_job_task` passam `guard_from` a `process_document_ocr` e
+  `auto_extract_after_ocr`, que gravam o resultado num `atomic` com a trava. O modo thread e os
+  endpoints síncronos não mudam. Na extração cancelada, nada do LLM é gravado e
+  `metadata.extraction.state` vira `"cancelled"` (o metadata é relido antes).
+  (4) **OCR idempotente:** com `raw_text_uri` e `storage.exists` (um HEAD no S3; erro conta como
+  ausente), não chama o backend-ocr e só leva RECEIVED/OCR_FAILED a OCR_COMPLETED. **Extração
+  idempotente:** `state == "completed"` termina `done`. `payload["force"]` (`services.FORCE_KEY`)
+  desliga as duas.
+  (5) **`force`:** o reprocess e o retry de etapa em fila mandam `force=true` (o retry passou a
+  mandar). O `ocr` com `force` repassa o `force` à extração encadeada, porque o texto mudou.
+  (6) **Falha definitiva** (`jobqueue/effects.py:apply_failure_effect`), no `_finalize`, na mesma
+  transação do `failed` e só se a guarda `locked_by` pegou: `ocr` → `record_ocr_failure`
+  (OCR_FAILED a partir de RECEIVED/OCR_FAILED; documento já avançado só ganha o motivo em
+  `metadata.processing_error`, com `job_id` e `attempts`); `extraction` → `record_extraction_failure`
+  (state `failed` se não estiver `completed`); `erp_dispatch` → `apply_outcome("erp.failed", …)`
+  com `internal_error`, retentável e `outcome_unknown`, só com o documento em
+  ERP_INTEGRATION_REQUESTED e payload válido. Sem tenant (`TenantNotFound`), nada. **Só a fila**: o
+  modo thread segue deixando RECEIVED, e o sweeper o leva a OCR_FAILED.
+  (7) **Duplicado por sha256** (`event_consumers._reject_duplicate`): advisory lock por
+  `(schema, sha256)` + `exists(sha256=…)`, em **qualquer status** (inclusive REJECTED). A mensagem
+  cita o nome do documento existente. Sem sha256 (o contrato aceita `None`, não string vazia), cai
+  para o nome. Comportamento validado pelo usuário.
+  Testes: `jobqueue/tests/test_idempotency.py` (22), `documents/tests/test_duplicate_sha256.py` (7,
+  incluindo duas threads num `TransactionTestCase` que cria e derruba o tenant). Em `test_worker.py`,
+  os testes de extração põem o documento em OCR_COMPLETED antes (o OCR mockado não muda o status), e
+  `test_enqueue.py` espera o `force` no payload do retry. `test_classification_pipeline.py` não
+  precisou mudar.
 
 ### AR-34 · Recuperação por heartbeat, backfill e remoção do pool
 - **Escopo:**

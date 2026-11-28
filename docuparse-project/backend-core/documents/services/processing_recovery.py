@@ -90,6 +90,63 @@ def mark_stuck_extraction_failed(
     return True
 
 
+# Status de onde a falha definitiva do OCR na fila (AR-33) leva a OCR_FAILED.
+# Um documento que já tinha avançado (ex.: `retry_ocr` sobre VALIDATION_PENDING)
+# mantém o status e só ganha o motivo no metadata.
+OCR_FAILURE_FROM = (Document.Status.RECEIVED, Document.Status.OCR_FAILED)
+
+
+def record_ocr_failure(document_id, *, error_type: str, error: str, **details) -> bool:
+    """Falha definitiva do job `ocr` (AR-33): grava `metadata.processing_error`,
+    no mesmo formato do sweeper, e leva o documento a OCR_FAILED se ele estava em
+    RECEIVED ou OCR_FAILED. Roda sob trava, dentro da transação do chamador.
+    Devolve True se o status mudou."""
+    with transaction.atomic():
+        document = Document.objects.select_for_update().filter(id=document_id).first()
+        if document is None:
+            return False
+        document.metadata = {
+            **(document.metadata or {}),
+            "processing_error": {
+                "error_type": error_type,
+                "error": error[:500],
+                **details,
+            },
+        }
+        changed = document.status in OCR_FAILURE_FROM
+        if changed:
+            document.status = Document.Status.OCR_FAILED
+        document.save(update_fields=["status", "metadata", "updated_at"])
+    return changed
+
+
+def record_extraction_failure(
+    document_id, *, error_type: str, error: str, **details
+) -> bool:
+    """Falha definitiva do job `extraction` (AR-33): `metadata.extraction.state`
+    vira "failed" (como no sweeper), a não ser que já esteja "completed". O status
+    do documento não muda. Devolve True se o documento foi alterado."""
+    with transaction.atomic():
+        document = Document.objects.select_for_update().filter(id=document_id).first()
+        if document is None:
+            return False
+        metadata = dict(document.metadata or {})
+        extraction = metadata.get("extraction") or {}
+        if extraction.get("state") == "completed":
+            return False
+        metadata["extraction"] = {
+            **extraction,
+            "state": "failed",
+            "error_type": error_type,
+            "error": error[:500],
+            "updated_at": timezone.now().isoformat(),
+            **details,
+        }
+        document.metadata = metadata
+        document.save(update_fields=["metadata", "updated_at"])
+    return True
+
+
 @dataclass
 class SweepResult:
     stale_run_ids: list[str] = field(default_factory=list)

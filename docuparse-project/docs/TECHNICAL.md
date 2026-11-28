@@ -408,13 +408,20 @@ Rotas em `queue` (AR-31):
 |---|---|---|
 | `POST …/events/document-received` | consome o evento e chama `submit_document_processing` | consome o evento e enfileira `ocr` no **mesmo** `atomic` (rollback não deixa nem documento nem job; evento repetido não duplica o job). Continua 201 |
 | aprovação / confirmação / reenvio ao ERP (`publish_erp_integration_requested`) | `transition_to` + `submit_erp_dispatch` | `transition_to` + `enqueue(step="erp_dispatch", payload=evento)` na mesma transação. Com `SuperlogicaMode.DISABLED`, não enfileira (de propósito) |
-| `POST …/documents/<id>/retry/<step>` | síncrono, 200 `{status, error}`; 409 se houver run `RUNNING` | **202** `{job_id, status, step, document_id}`, job com `payload.run_name = retry_<step>`; **409** `{detail, job_id}` se o documento já tiver job ativo de `ocr` ou `extraction` |
-| `POST …/documents/<id>/reprocess-ocr` | síncrono, 200 com o detalhe | `REJECTED → RECEIVED` + job `ocr` com `payload.force = true` (lido a partir do AR-33): **202**; **409** `{detail, job_id}` com job ativo, e a transição é desfeita |
+| `POST …/documents/<id>/retry/<step>` | síncrono, 200 `{status, error}`; 409 se houver run `RUNNING` | **202** `{job_id, status, step, document_id}`, job com `payload.run_name = retry_<step>` e `payload.force = true` (AR-33); **409** `{detail, job_id}` se o documento já tiver job ativo de `ocr` ou `extraction` |
+| `POST …/documents/<id>/reprocess-ocr` | síncrono, 200 com o detalhe | `REJECTED → RECEIVED` + job `ocr` com `payload.force = true` (refaz o OCR e a extração mesmo com o resultado já gravado): **202**; **409** `{detail, job_id}` com job ativo, e a transição é desfeita |
 | OCR manual (`process-ocr`) e langextract manual | síncronos | síncronos (não mudam) |
 
 O frontend não depende do corpo dessas respostas: o reprocess (`useDocumentMutations.ts`) ignora
 o corpo e recarrega a lista, e o retry de etapa não tem chamador no front. Em `queue`, o texto
 novo do reprocess só aparece num refresh seguinte (não há polling).
+
+**Duplicado** (AR-33, nos dois modos): `consume_document_received` recusa com 409
+(`DuplicateDocumentError`) um arquivo cujo `sha256` já existe no tenant, em qualquer status. O
+mesmo arquivo com outro nome é duplicado, e arquivos diferentes com o mesmo nome são aceitos.
+Um `pg_advisory_xact_lock(hashtext(schema || ':' || sha256))` serializa envios concorrentes até o
+commit da transação externa. Não há índice único (prod pode já ter duplicados). Sem `sha256` no
+evento, vale a checagem antiga por `original_filename`.
 
 - Tabela `public.jobqueue_processingjob` (`ProcessingJob`): um job por `(tenant_schema,
   document_id, step)` ativo, com `step` em `ocr` · `extraction` · `erp_dispatch` e `status` em
@@ -431,11 +438,30 @@ novo do reprocess só aparece num refresh seguinte (não há polling).
     `document_processing` do documento (ou no nome em `payload.run_name`, como `retry_ocr`),
     retomado pelo `orchestration_run_id` do job: cada job fecha o run ao terminar, e a
     tentativa seguinte (ou a extração) o reabre. A extração encadeada herda o `run_name`;
+  - **idempotência** (AR-33, `jobqueue/dispatch.py:precheck`, antes do `@task` e sem
+    `TaskExecution`): o `ocr` com `raw_text_uri` cujo objeto existe no storage (um HEAD no S3;
+    erro conta como ausente) não chama o backend-ocr, só leva RECEIVED/OCR_FAILED a
+    OCR_COMPLETED e encadeia a extração. A `extraction` com `metadata.extraction.state ==
+    "completed"` termina sem chamar o LLM. `payload.force` desliga as duas checagens, e o `ocr`
+    com `force` o repassa à extração encadeada;
+  - **trava de status**: o `ocr` só roda e grava com o documento em RECEIVED, OCR_FAILED,
+    OCR_COMPLETED ou VALIDATION_PENDING; a `extraction`, em OCR_COMPLETED ou
+    VALIDATION_PENDING. A gravação final é feita sob `select_for_update`
+    (`Document.lock_expecting`). Se o status mudou (aprovação ou rejeição no meio da chamada
+    paga), nada é gravado e o job termina `cancelled` (`last_error_type =
+    DocumentStatusChanged`), sem encadear. Na extração, o metadata fica com `state =
+    "cancelled"`. O modo thread e os endpoints síncronos não travam;
   - **resultado**: sucesso → `done` (o `ocr` enfileira a `extraction` na mesma transação);
     erro transitório (`TransientServiceError`, ou erro fora da task) com tentativas sobrando →
     `queued` com espera de 30 s, 2 min, 8 min e 30 min (±20%); permanente ou esgotado →
-    `failed`. Por enquanto, a falha definitiva não muda o documento (AR-33). `erp_dispatch` tem
-    uma tentativa só;
+    `failed`. `erp_dispatch` tem uma tentativa só;
+  - **efeito da falha definitiva** (AR-33, `jobqueue/effects.py`), na mesma transação do
+    `failed`: `ocr` → OCR_FAILED (se estava em RECEIVED/OCR_FAILED) com o motivo em
+    `metadata.processing_error` (`error_type`, `error`, `job_id`, `attempts`); `extraction` →
+    `metadata.extraction.state = "failed"`, status inalterado; `erp_dispatch` → `erp.failed`
+    (ERP_FAILED e tentativa FAILED, retentável e com resultado incerto) se o documento ainda
+    estiver em ERP_INTEGRATION_REQUESTED. Em `thread`, a falha continua deixando RECEIVED, e o
+    sweeper a fecha;
   - **heartbeat**: a cada 15 s, atualiza `heartbeat_at` dos jobs do processo e grava
     `/tmp/worker-alive` (liveness) se as threads de trabalho estiverem vivas;
   - **parada**: SIGTERM/SIGINT param os claims e esperam os jobs em curso até

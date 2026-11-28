@@ -17,7 +17,11 @@ sobre o índice parcial `jobqueue_claim_idx`, então dois workers nunca pegam o
 mesmo job. Quem repete uma etapa é a fila: um erro transitório volta a `queued`
 com `run_after = now() + backoff(attempts)`. Um job que não terminou no prazo
 de parada fica `running` sem heartbeat e volta pela recuperação do AR-34.
-Até o AR-33, a falha definitiva não muda o documento.
+
+AR-33: a falha definitiva (permanente ou esgotada) aplica o efeito no documento
+(`jobqueue/effects.py`) na mesma transação do `failed`. Um documento que mudou de
+status no meio (aprovação, rejeição) termina o job como `cancelled`, sem efeito
+nem encadeamento.
 """
 
 from __future__ import annotations
@@ -78,7 +82,7 @@ class ClaimedJob:
 class Outcome:
     """Destino do job depois de uma execução."""
 
-    status: str  # done | queued | failed
+    status: str  # done | queued | failed | cancelled
     error_type: str = ""
     error_message: str = ""
     retry_in_seconds: float | None = None
@@ -100,10 +104,17 @@ def _is_missing_table(exc: BaseException) -> bool:
 def decide(
     job: ClaimedJob, result: StepResult, *, rng: random.Random | None = None
 ) -> Outcome:
-    """Sucesso → done; transitório com tentativas sobrando → queued com
-    backoff; permanente ou esgotado → failed."""
+    """Sucesso → done; documento com status mudado → cancelled; transitório
+    com tentativas sobrando → queued com backoff; permanente ou esgotado →
+    failed."""
     if result.ok:
         return Outcome(status=ProcessingJob.Status.DONE)
+    if result.cancelled:
+        return Outcome(
+            status=ProcessingJob.Status.CANCELLED,
+            error_type=result.error_type,
+            error_message=result.error_message,
+        )
     if result.retryable and job.attempts < job.max_attempts:
         return Outcome(
             status=ProcessingJob.Status.QUEUED,
@@ -485,15 +496,21 @@ class Worker:
                         ],
                     )
                 else:
+                    # failed ou cancelled: os dois encerram o job com o motivo.
                     cursor.execute(
                         f"""
                         UPDATE {_table()}
-                           SET status = 'failed', finished_at = now(),
+                           SET status = %s, finished_at = now(),
                                last_error_type = %s, last_error_message = %s,
                                updated_at = now()
                          {guard}
                         """,
-                        [error_type, outcome.error_message, *guard_params],
+                        [
+                            outcome.status,
+                            error_type,
+                            outcome.error_message,
+                            *guard_params,
+                        ],
                     )
                 finalized = cursor.rowcount == 1
 
@@ -508,22 +525,34 @@ class Worker:
                 )
                 return
 
+            if outcome.status == ProcessingJob.Status.FAILED:
+                # Mesma transação do `failed` (AR-33).
+                from jobqueue.effects import apply_failure_effect
+
+                apply_failure_effect(job, outcome)
+
             if (
                 outcome.status == ProcessingJob.Status.DONE
                 and job.step == ProcessingJob.Step.OCR
             ):
                 # Mesma transação do `done`: o job de extração existe se, e só
                 # se, o OCR ficou concluído.
-                from jobqueue.services import RUN_NAME_KEY, enqueue
+                from jobqueue.services import FORCE_KEY, RUN_NAME_KEY, enqueue
 
                 # A extração continua no mesmo run do OCR, inclusive com o
-                # nome (`retry_ocr` encadeia a extração no próprio run).
-                run_name = job.payload.get(RUN_NAME_KEY)
+                # nome (`retry_ocr` encadeia a extração no próprio run). Um OCR
+                # forçado força a extração: o texto mudou, e a extração antiga
+                # (`completed`) não vale mais.
+                chained_payload = {}
+                if job.payload.get(RUN_NAME_KEY):
+                    chained_payload[RUN_NAME_KEY] = job.payload[RUN_NAME_KEY]
+                if job.payload.get(FORCE_KEY):
+                    chained_payload[FORCE_KEY] = True
                 enqueue(
                     job.document_id,
                     ProcessingJob.Step.EXTRACTION,
                     triggered_by=job.triggered_by,
-                    payload={RUN_NAME_KEY: run_name} if run_name else None,
+                    payload=chained_payload or None,
                     orchestration_run_id=job.orchestration_run_id,
                     tenant_schema=job.tenant_schema,
                 )

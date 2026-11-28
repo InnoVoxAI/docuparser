@@ -9,12 +9,13 @@ from io import BytesIO
 from accounting.services import run_classification_safely
 from catalog.models import LayoutConfig, SchemaConfig
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 from docuparse_orchestrator.decorators import task
 from docuparse_storage import document_ocr_raw_text_key, get_storage
 from models.classifier import classify
 
-from documents.models import Document, ExtractionResult
+from documents.models import Document, DocumentStatusChanged, ExtractionResult
 from documents.services.langextract_client import LangExtractClient
 from documents.services.ocr_client import OCRClient
 from documents.services.payment_matching import run_payment_matching_safely
@@ -61,7 +62,27 @@ def _log_step(step: str, document_id, tenant_slug: str, schema: str, **fields) -
     )
 
 
-def process_document_ocr(document_id, tenant_slug: str | None = None) -> Document:
+# Status em que a fila (AR-33) aceita gravar o resultado de cada etapa. Fora
+# deles (aprovado, rejeitado, ERP_*), alguém mexeu no documento no meio do
+# caminho e o job termina `cancelled`, sem sobrescrever.
+OCR_JOB_EXPECTED_FROM = (
+    Document.Status.RECEIVED,
+    Document.Status.OCR_FAILED,
+    Document.Status.OCR_COMPLETED,
+    Document.Status.VALIDATION_PENDING,
+)
+EXTRACTION_JOB_EXPECTED_FROM = (
+    Document.Status.OCR_COMPLETED,
+    Document.Status.VALIDATION_PENDING,
+)
+
+
+def process_document_ocr(
+    document_id, tenant_slug: str | None = None, *, guard_from=None
+) -> Document:
+    """OCR do documento. Com `guard_from` (a fila, AR-33), a gravação final
+    trava a linha e só acontece se o status ainda estiver nesse conjunto; senão
+    levanta `DocumentStatusChanged` e não grava nada no documento."""
     from django.db import connection as _conn
 
     # Reset antes de qualquer trabalho: se a exceção vier daqui (ex.: documento
@@ -133,12 +154,17 @@ def process_document_ocr(document_id, tenant_slug: str | None = None) -> Documen
         json.dumps(raw_text_payload, ensure_ascii=False).encode("utf-8"),
     )
 
-    document.raw_text_uri = stored.uri
-    document.document_type = result.get("document_type", "") or document.document_type
-    document.status = Document.Status.OCR_COMPLETED
-    document.save(
-        update_fields=["raw_text_uri", "document_type", "status", "updated_at"]
-    )
+    with transaction.atomic():
+        if guard_from is not None:
+            document.lock_expecting(guard_from)
+        document.raw_text_uri = stored.uri
+        document.document_type = (
+            result.get("document_type", "") or document.document_type
+        )
+        document.status = Document.Status.OCR_COMPLETED
+        document.save(
+            update_fields=["raw_text_uri", "document_type", "status", "updated_at"]
+        )
     _log_step(
         "ocr_completed",
         document_id,
@@ -149,8 +175,12 @@ def process_document_ocr(document_id, tenant_slug: str | None = None) -> Documen
     return document
 
 
-def _ocr_task_body(document_id, tenant_slug: str | None = None) -> dict:
-    document = process_document_ocr(document_id, tenant_slug=tenant_slug)
+def _ocr_task_body(
+    document_id, tenant_slug: str | None = None, *, guard_from=None
+) -> dict:
+    document = process_document_ocr(
+        document_id, tenant_slug=tenant_slug, guard_from=guard_from
+    )
     # Uma referência (URI), não o texto bruto inteiro — evita inflar a linha
     # de TaskExecution com um blob potencialmente grande; quem quiser o texto
     # completo lê de storage por esse URI.
@@ -189,7 +219,14 @@ def _record_extraction(document: Document, state: str, **details) -> None:
     document.save(update_fields=["metadata", "updated_at"])
 
 
-def auto_extract_after_ocr(document: Document) -> None:
+def auto_extract_after_ocr(document: Document, *, guard_from=None) -> None:
+    """Extração automática depois do OCR.
+
+    Com `guard_from` (a fila, AR-33), o resultado do LLM só é gravado se, sob
+    trava, o status ainda estiver nesse conjunto. Se mudou (aprovação ou
+    rejeição no meio), nada do resultado é gravado, a extração fica
+    `cancelled` no metadata e `DocumentStatusChanged` sobe para o worker.
+    """
     if not settings.DOCUPARSE_AUTO_PROCESS_EXTRACTION:
         return
     if not document.raw_text_uri:
@@ -247,27 +284,52 @@ def auto_extract_after_ocr(document: Document) -> None:
             layout=document.layout or "generic",
             document_type=str(document.content_type or "unknown"),
         )
-        ExtractionResult.objects.update_or_create(
-            document=document,
-            defaults={
-                "schema_id": result.get("schema_id") or schema_config.schema_id,
-                "schema_version": result.get("schema_version") or schema_config.version,
-                "fields": result.get("fields") or {},
-                "confidence": result.get("confidence") or 0.0,
-                "requires_human_validation": result.get(
-                    "requires_human_validation", True
-                ),
+        with transaction.atomic():
+            if guard_from is not None:
+                document.lock_expecting(guard_from)
+            ExtractionResult.objects.update_or_create(
+                document=document,
+                defaults={
+                    "schema_id": result.get("schema_id") or schema_config.schema_id,
+                    "schema_version": result.get("schema_version")
+                    or schema_config.version,
+                    "fields": result.get("fields") or {},
+                    "confidence": result.get("confidence") or 0.0,
+                    "requires_human_validation": result.get(
+                        "requires_human_validation", True
+                    ),
+                },
+            )
+            _record_extraction(
+                document,
+                "completed",
+                schema_id=schema_config.schema_id,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                confidence=result.get("confidence"),
+                trigger="auto",
+            )
+            document.transition_to(Document.Status.VALIDATION_PENDING)
+    except DocumentStatusChanged as exc:
+        logger.warning(
+            "auto_extract_cancelled_status_changed",
+            extra={
+                "document_id": str(document.id),
+                "status": exc.current,
+                "expected": list(exc.expected),
             },
         )
+        # Relê o metadata: quem aprovou pode tê-lo alterado, e a cópia em
+        # memória ainda é a do "running".
+        document.refresh_from_db(fields=["metadata", "status"])
         _record_extraction(
             document,
-            "completed",
+            "cancelled",
             schema_id=schema_config.schema_id,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            confidence=result.get("confidence"),
+            error=str(exc),
+            error_type=type(exc).__name__,
             trigger="auto",
         )
-        document.transition_to(Document.Status.VALIDATION_PENDING)
+        raise
     except Exception as exc:
         logger.error(
             "auto_extract_failed",
@@ -298,9 +360,9 @@ def auto_extract_after_ocr(document: Document) -> None:
     run_payment_matching_safely(document)
 
 
-def _extraction_task_body(document_id) -> dict:
+def _extraction_task_body(document_id, *, guard_from=None) -> dict:
     document = Document.objects.get(id=document_id)
-    auto_extract_after_ocr(document)
+    auto_extract_after_ocr(document, guard_from=guard_from)
     payload = {"document_id": str(document.id)}
     extraction_result = ExtractionResult.objects.filter(document=document).first()
     if extraction_result:
@@ -321,16 +383,30 @@ extraction_task = task("extraction", retry_on=(TransientServiceError,))(
     _extraction_task_body
 )
 
+
 # Variantes para a fila durável (jobqueue, AR-32): mesma lógica, mas com
 # max_attempts=1, porque quem repete é a fila (reagendando por `run_after`), não
 # o tenacity. O `retry_on` continua declarado só para marcar o erro como
 # `retryable` no TaskResult, que é o que o worker lê para reagendar ou falhar.
+# Com a trava do AR-33: a gravação final só acontece se o status ainda estiver
+# em `*_JOB_EXPECTED_FROM`. O modo thread e os endpoints síncronos seguem sem
+# trava.
+def _ocr_job_body(document_id, tenant_slug: str | None = None) -> dict:
+    return _ocr_task_body(
+        document_id, tenant_slug=tenant_slug, guard_from=OCR_JOB_EXPECTED_FROM
+    )
+
+
+def _extraction_job_body(document_id) -> dict:
+    return _extraction_task_body(document_id, guard_from=EXTRACTION_JOB_EXPECTED_FROM)
+
+
 ocr_job_task = task("ocr", max_attempts=1, retry_on=(TransientServiceError,))(
-    _ocr_task_body
+    _ocr_job_body
 )
 extraction_job_task = task(
     "extraction", max_attempts=1, retry_on=(TransientServiceError,)
-)(_extraction_task_body)
+)(_extraction_job_body)
 
 
 def run_langextract_for_document(document_id, schema_config_id) -> dict:

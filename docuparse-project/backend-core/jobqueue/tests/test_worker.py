@@ -269,6 +269,13 @@ class _TenantJobTestCase(TestCase):
         finally:
             connection.set_schema_to_public()
 
+    def _set_status(self, status: str) -> None:
+        # O OCR mockado não muda o status. A extração só roda (AR-33) com o
+        # documento em OCR_COMPLETED ou VALIDATION_PENDING.
+        self._in_tenant(
+            lambda: Document.objects.filter(id=self.document.id).update(status=status)
+        )
+
 
 class EnqueueTests(_TenantJobTestCase):
     def test_creates_queued_job_with_step_policy(self) -> None:
@@ -422,6 +429,7 @@ class ChainingAndRunTests(_TenantJobTestCase):
         assert run.document_id == self.document.id
         assert run.triggered_by == "alice"
 
+        self._set_status(Document.Status.OCR_COMPLETED)
         with mock.patch(EXTRACT_BODY) as extract:
             extraction_job, outcome = self._claim_and_run()
 
@@ -500,6 +508,7 @@ class ChainingAndRunTests(_TenantJobTestCase):
         extraction = ProcessingJob.objects.get(step=Step.EXTRACTION)
         assert extraction.payload == {"run_name": "retry_ocr"}
 
+        self._set_status(Document.Status.OCR_COMPLETED)
         with mock.patch(EXTRACT_BODY):
             _, outcome = self._claim_and_run()
         assert outcome.status == Status.DONE
@@ -511,6 +520,7 @@ class ChainingAndRunTests(_TenantJobTestCase):
 
     def test_extraction_retry_opens_its_own_named_run(self) -> None:
         self._enqueue(Step.EXTRACTION, payload={"run_name": "retry_extraction"})
+        self._set_status(Document.Status.VALIDATION_PENDING)
         with mock.patch(EXTRACT_BODY):
             job, outcome = self._claim_and_run()
         assert outcome.status == Status.DONE

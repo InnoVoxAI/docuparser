@@ -396,9 +396,25 @@ processamento. Se houver muitos uploads de uma vez e só 2 workers, aumente o li
 
 ### Fila durável (`jobqueue`, fase 2 da revisão de arquitetura)
 
-Em construção, por trás de `DOCUPARSE_PROCESSING_MODE` (AR-31; padrão `thread`, que é o pool
-descrito acima). Até o AR-34, **nada enfileira jobs em produção**: o worker existe, mas a fila
-fica vazia.
+Em construção, por trás de `DOCUPARSE_PROCESSING_MODE` (`thread` | `queue`, padrão `thread`,
+lida em `core/settings.py` via `core/env.py:env_choice`; um valor inválido derruba a subida com
+`ImproperlyConfigured`). Em `thread`, tudo segue com o pool descrito acima. Até o AR-34,
+**hml e prod ficam em `thread`**; em `queue` é preciso um processo `run_worker` rodando, senão
+os jobs ficam na fila.
+
+Rotas em `queue` (AR-31):
+
+| Rota | `thread` | `queue` |
+|---|---|---|
+| `POST …/events/document-received` | consome o evento e chama `submit_document_processing` | consome o evento e enfileira `ocr` no **mesmo** `atomic` (rollback não deixa nem documento nem job; evento repetido não duplica o job). Continua 201 |
+| aprovação / confirmação / reenvio ao ERP (`publish_erp_integration_requested`) | `transition_to` + `submit_erp_dispatch` | `transition_to` + `enqueue(step="erp_dispatch", payload=evento)` na mesma transação. Com `SuperlogicaMode.DISABLED`, não enfileira (de propósito) |
+| `POST …/documents/<id>/retry/<step>` | síncrono, 200 `{status, error}`; 409 se houver run `RUNNING` | **202** `{job_id, status, step, document_id}`, job com `payload.run_name = retry_<step>`; **409** `{detail, job_id}` se o documento já tiver job ativo de `ocr` ou `extraction` |
+| `POST …/documents/<id>/reprocess-ocr` | síncrono, 200 com o detalhe | `REJECTED → RECEIVED` + job `ocr` com `payload.force = true` (lido a partir do AR-33): **202**; **409** `{detail, job_id}` com job ativo, e a transição é desfeita |
+| OCR manual (`process-ocr`) e langextract manual | síncronos | síncronos (não mudam) |
+
+O frontend não depende do corpo dessas respostas: o reprocess (`useDocumentMutations.ts`) ignora
+o corpo e recarrega a lista, e o retry de etapa não tem chamador no front. Em `queue`, o texto
+novo do reprocess só aparece num refresh seguinte (não há polling).
 
 - Tabela `public.jobqueue_processingjob` (`ProcessingJob`): um job por `(tenant_schema,
   document_id, step)` ativo, com `step` em `ocr` · `extraction` · `erp_dispatch` e `status` em
@@ -412,8 +428,9 @@ fica vazia.
   - **execução**: troca para o tenant de `tenant_schema` e chama `ocr_job_task`,
     `extraction_job_task` (as tasks de hoje com `max_attempts=1`) ou
     `consume_erp_integration_requested`. O OCR e a extração rodam no run
-    `document_processing` do documento, retomado pelo `orchestration_run_id` do job: cada job
-    fecha o run ao terminar, e a tentativa seguinte (ou a extração) o reabre;
+    `document_processing` do documento (ou no nome em `payload.run_name`, como `retry_ocr`),
+    retomado pelo `orchestration_run_id` do job: cada job fecha o run ao terminar, e a
+    tentativa seguinte (ou a extração) o reabre. A extração encadeada herda o `run_name`;
   - **resultado**: sucesso → `done` (o `ocr` enfileira a `extraction` na mesma transação);
     erro transitório (`TransientServiceError`, ou erro fora da task) com tentativas sobrando →
     `queued` com espera de 30 s, 2 min, 8 min e 30 min (±20%); permanente ou esgotado →

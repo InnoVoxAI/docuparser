@@ -570,11 +570,60 @@ def build_process_stats() -> dict[str, Any]:
 
 
 class RetryAlreadyRunningError(Exception):
-    """Já existe uma execução em andamento pra este documento/step."""
+    """Já existe uma execução em andamento pra este documento/step.
+
+    Em modo fila, `job_id` é o job ativo que barrou o retry (vai no 409)."""
+
+    def __init__(self, message: str, *, job_id: int | None = None) -> None:
+        super().__init__(message)
+        self.job_id = job_id
+
+
+def _already_running_message(step: str) -> str:
+    return (
+        f"Já existe uma execução de '{STEP_LABELS.get(step, step)}' em andamento "
+        "para este documento — aguarde ela terminar."
+    )
+
+
+def enqueue_retry_step(document_id, step: str, *, triggered_by: str):
+    """Modo fila (AR-31): enfileira o retry da etapa e devolve o `ProcessingJob`.
+
+    O worker abre o run `retry_<step>` (via `payload["run_name"]`), e o retry de
+    `ocr` encadeia a extração no mesmo run. Recusa com 409 se o documento já tem
+    um job ativo de OCR ou de extração, como a checagem por run RUNNING do modo
+    thread recusava durante o `document_processing`. A constraint parcial do
+    `ProcessingJob` cobre a corrida entre dois retries da mesma etapa.
+    """
+    from django.db import transaction
+    from jobqueue.services import RUN_NAME_KEY, active_job, enqueue
+
+    if step not in RETRYABLE_STEPS:
+        raise ValueError(f"step '{step}' is not retryable")
+
+    with transaction.atomic():
+        existing = active_job(document_id, sorted(RETRYABLE_STEPS))
+        if existing is not None:
+            raise RetryAlreadyRunningError(
+                _already_running_message(existing.step), job_id=existing.id
+            )
+        job, created = enqueue(
+            document_id,
+            step,
+            triggered_by=triggered_by,
+            payload={RUN_NAME_KEY: f"retry_{step}"},
+        )
+        if not created:
+            raise RetryAlreadyRunningError(
+                _already_running_message(job.step), job_id=job.id
+            )
+    return job
 
 
 def retry_step(document_id, step: str, *, triggered_by: str):
-    """Roda de novo, síncrono, o @task correspondente ao step, numa
+    """Modo thread (em `queue`, a view usa `enqueue_retry_step`).
+
+    Roda de novo, síncrono, o @task correspondente ao step, numa
     orchestration_run própria (`retry_{step}`) marcada com `document_id` —
     assim a nova TaskExecution aparece no histórico daquele step no
     dashboard. Chamar o @task sem nenhuma orchestration_run ativa não é
@@ -602,10 +651,7 @@ def retry_step(document_id, step: str, *, triggered_by: str):
         status=OrchestrationRun.Status.RUNNING,
     ).filter(Q(name="document_processing") | Q(name=f"retry_{step}")).exists()
     if already_running:
-        raise RetryAlreadyRunningError(
-            f"Já existe uma execução de '{STEP_LABELS[step]}' em andamento "
-            "para este documento — aguarde ela terminar."
-        )
+        raise RetryAlreadyRunningError(_already_running_message(step))
 
     from docuparse_orchestrator.context import orchestration_run
 

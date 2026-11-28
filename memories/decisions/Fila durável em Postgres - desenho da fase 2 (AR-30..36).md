@@ -46,6 +46,15 @@ Detalhamento em `docs/architecture-review-2026-11/tasks.md` (fase 2, em `dev` de
 - [fato] `close_old_connections()` dentro de um `TestCase` fecha a conexão do teste (autocommit desligado). Por isso o loop fica separado de `claim_next`/`run_job`/`heartbeat_tick`.
 - [fato] Testes: `jobqueue/tests/test_worker.py` 42 passed (jobqueue 57), shared 81. Intermitente sem relação: `test_process_dashboard_api::test_ordering_by_filename_status_and_last_update`.
 
+## AR-31 implementado (2026-11-28, commit direto em `dev`)
+- [fato] Flag `DOCUPARSE_PROCESSING_MODE` (`thread` padrão | `queue`) em `core/settings.py` via `core/env.py:env_choice` (valor inválido → ImproperlyConfigured). As rotas consultam `jobqueue.services.queue_mode()` a cada chamada (vale `override_settings`). hml e prod seguem em `thread` até o AR-34/35.
+- [decisao] document-received: `consume_document_received` + `enqueue(ocr)` no mesmo `atomic` da view (o atomic do consume vira savepoint). ERP: `transition_to` + `enqueue(erp_dispatch, payload=evento)` num `atomic` em `publish_erp_integration_requested`; com `DISABLED` não enfileira.
+- [decisao] Retry de etapa e reprocess: 202 `{job_id, status, step, document_id}`; 409 `{detail, job_id}` se houver **qualquer** job ativo de ocr/extraction do documento (`services.active_job`), não só da mesma etapa. Função nova `process_dashboard.enqueue_retry_step`; o `retry_step` síncrono fica para o modo thread.
+- [decisao] Nome do run em `payload["run_name"]` (`retry_<step>`), lido em `dispatch.run_name_for` e herdado pela extração encadeada. O `retry_ocr` em fila **encadeia a extração** no mesmo run (em thread, só roda o OCR).
+- [decisao] Reprocess: run `document_processing`, `payload={"force": true}` (só passa a valer no AR-33) e `REJECTED → RECEIVED` no mesmo atomic (desfeito no 409).
+- [fato] Frontend sem mudança: o reprocess (`useDocumentMutations.ts`) ignora o corpo e recarrega a lista; o retry de etapa não tem chamador no front.
+- [fato] Testes: `jobqueue/tests/test_enqueue.py` (rollback forçado, evento repetido, 409, 202), run_name em `test_worker.py`, `QueueModeTests` em `test_erp_flow.py` (o worker envia ao ERP), retry em fila de ponta a ponta em `test_process_dashboard_api.py`, `core/tests/test_env.py`.
+
 ## Plano
 Ordem: AR-30 → (AR-31 ∥ AR-32) → AR-33 → AR-34 → AR-35; AR-36 no fim. Flag `DOCUPARSE_PROCESSING_MODE=thread|queue` até o AR-34, que remove o pool, libera gunicorn com mais de 1 worker e muda o CronJob do sweeper para 30 min / `--older-than-minutes 60`. O AR-35 cria `docuparser-core-worker` (args worker, liveness por exec em `/tmp/worker-alive`, grace de 360 s, resources iguais ao web do AR-05) em `docuparser-core/`, para pegar o sed da tag.
 

@@ -12,11 +12,13 @@ from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
 
+import pytest
 import requests
 from condominiums.tests.base import TenantAPITestCase
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from erp_export import payload
@@ -36,6 +38,8 @@ from erp_export.tests.helpers import (
 from erp_export.tests.test_lookup import expense, reader
 from erp_export.writer import SuperlogicaWriter
 from events import validate_event
+from jobqueue.models import ProcessingJob
+from jobqueue.worker import Worker
 from rest_framework_simplejwt.tokens import RefreshToken
 from tenants.models import UserProfile
 from users.models import Permission, Role
@@ -480,6 +484,82 @@ class FailureAndRetryTests(ErpFlowTestCase):
         assert body["code"] == "duplicate_in_erp"
         assert "555" in body["reason"]
         assert self.write_session.posts() == []
+
+
+@override_settings(DOCUPARSE_PROCESSING_MODE="queue")
+class QueueModeTests(ErpFlowTestCase):
+    """AR-31: em modo fila, o pedido ao ERP vira um job `erp_dispatch` na mesma
+    transação da transição, e quem envia é o worker."""
+
+    def _erp_jobs(self):
+        return list(
+            ProcessingJob.objects.filter(
+                tenant_schema=self.tenant.schema_name,
+                document_id=self.document.id,
+                step=ProcessingJob.Step.ERP_DISPATCH,
+            )
+        )
+
+    def _run_worker_once(self):
+        worker = Worker(alive_file=None)
+        job = worker.claim_next("host:1:test")
+        assert job is not None
+        outcome = worker.run_job(job, "host:1:test")
+        connection.set_tenant(self.tenant)
+        return outcome
+
+    def test_disabled_requests_without_enqueueing(self):
+        make_settings(Mode.DISABLED)
+        self.run_inline()
+        prepare_after_approval(self.document)
+        assert self.reload().status == Document.Status.ERP_INTEGRATION_REQUESTED
+        assert self._erp_jobs() == []
+        assert self.dispatched == []
+
+    def test_confirm_enqueues_the_event_and_the_worker_sends_it(self):
+        self.use_mode()
+        self.run_inline()
+        prepare_after_approval(self.document)
+
+        response = self.confirm()
+
+        assert response.status_code == 202, response.content
+        assert self.reload().status == Document.Status.ERP_INTEGRATION_REQUESTED
+        assert self.dispatched == []  # o pool em memória não foi chamado
+        assert self.write_session.posts() == []
+        [job] = self._erp_jobs()
+        assert job.status == ProcessingJob.Status.QUEUED
+        assert job.max_attempts == 1
+        assert job.payload["event_type"] == "erp.integration.requested"
+        assert job.payload["document_id"] == str(self.document.id)
+
+        outcome = self._run_worker_once()
+
+        assert outcome.status == ProcessingJob.Status.DONE
+        assert self.reload().status == Document.Status.ERP_SENT
+        assert self.attempt().external_id == "9001"
+        assert len(self.write_session.posts()) == 1
+
+    def test_a_second_request_with_an_active_job_does_not_enqueue_again(self):
+        make_settings(Mode.MOCK)
+        self.run_inline()
+        prepare_after_approval(self.document)
+        prepare_after_approval(self.document)
+        assert len(self._erp_jobs()) == 1
+
+    def test_failing_enqueue_rolls_back_the_transition(self):
+        make_settings(Mode.MOCK)
+        self.run_inline()
+        with (
+            patch(
+                "documents.services.erp_publisher.enqueue",
+                side_effect=RuntimeError("boom"),
+            ),
+            pytest.raises(RuntimeError),
+        ):
+            prepare_after_approval(self.document)
+        assert self.reload().status == Document.Status.APPROVED
+        assert self._erp_jobs() == []
 
 
 class SettingsApiTests(ErpFlowTestCase):

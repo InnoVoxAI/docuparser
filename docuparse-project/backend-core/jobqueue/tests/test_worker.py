@@ -485,6 +485,44 @@ class ChainingAndRunTests(_TenantJobTestCase):
         assert row.attempts == 1
         assert row.last_error_type == "ConnectionError"
 
+    def test_retry_run_name_is_used_and_carried_to_the_chained_extraction(
+        self,
+    ) -> None:
+        # AR-31: o retry de etapa passa `retry_<step>` pelo payload; o retry de
+        # OCR encadeia a extração no mesmo run, com o mesmo nome.
+        self._enqueue(payload={"run_name": "retry_ocr"}, triggered_by="bob")
+        with mock.patch(OCR_BODY, return_value=self.document):
+            ocr_job, outcome = self._claim_and_run()
+        assert outcome.status == Status.DONE
+
+        run = self._run_for(ocr_job.orchestration_run_id)
+        assert run.name == "retry_ocr"
+        extraction = ProcessingJob.objects.get(step=Step.EXTRACTION)
+        assert extraction.payload == {"run_name": "retry_ocr"}
+
+        with mock.patch(EXTRACT_BODY):
+            _, outcome = self._claim_and_run()
+        assert outcome.status == Status.DONE
+        assert self._run_for(ocr_job.orchestration_run_id).name == "retry_ocr"
+        assert self._executions(run.run_id) == [
+            ("ocr", "OK", 1),
+            ("extraction", "OK", 1),
+        ]
+
+    def test_extraction_retry_opens_its_own_named_run(self) -> None:
+        self._enqueue(Step.EXTRACTION, payload={"run_name": "retry_extraction"})
+        with mock.patch(EXTRACT_BODY):
+            job, outcome = self._claim_and_run()
+        assert outcome.status == Status.DONE
+        assert job.orchestration_run_id
+        assert self._run_for(job.orchestration_run_id).name == "retry_extraction"
+
+    def test_chained_extraction_without_run_name_keeps_an_empty_payload(self) -> None:
+        self._enqueue()
+        with mock.patch(OCR_BODY, return_value=self.document):
+            self._claim_and_run()
+        assert ProcessingJob.objects.get(step=Step.EXTRACTION).payload == {}
+
 
 class SchemaSwitchTests(_TenantJobTestCase):
     def test_job_runs_in_its_own_tenant_schema(self) -> None:

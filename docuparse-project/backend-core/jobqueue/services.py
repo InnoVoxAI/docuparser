@@ -1,7 +1,8 @@
 """Enfileiramento na fila durável.
 
-O AR-32 só usa o `enqueue` para encadear `ocr` → `extraction` dentro do worker.
-O AR-31 o liga às rotas (document-received, ERP, retry de etapa e reprocess).
+O worker (AR-32) usa o `enqueue` para encadear `ocr` → `extraction`. As rotas
+(AR-31: document-received, ERP, retry de etapa e reprocess) o usam quando
+`DOCUPARSE_PROCESSING_MODE=queue`; em `thread`, seguem com o pool em memória.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from django.conf import settings
 from django.db import connection
 from django.utils import timezone
 from django_tenants.utils import get_public_schema_name
@@ -19,6 +21,54 @@ from jobqueue.models import ProcessingJob
 from jobqueue.policy import policy_for
 
 _ACTIVE = "('queued', 'running')"
+
+# Chave do payload com o nome do `OrchestrationRun` que o worker abre para o job
+# (padrão `document_processing`). O retry de etapa usa `retry_<step>`.
+RUN_NAME_KEY = "run_name"
+
+
+def queue_mode() -> bool:
+    """True quando as rotas devem enfileirar em vez de usar o pool em memória.
+
+    Lido a cada chamada (e não no import) para valer o `override_settings`.
+    """
+    return settings.DOCUPARSE_PROCESSING_MODE == "queue"
+
+
+def _resolve_schema(tenant_schema: str | None) -> str:
+    schema = tenant_schema or getattr(connection, "schema_name", None)
+    if not schema or schema == get_public_schema_name():
+        raise ValueError(
+            "enqueue precisa de um tenant: chame com connection.set_tenant(...) "
+            "ou passe tenant_schema"
+        )
+    return schema
+
+
+def _document_uuid(document: Any) -> uuid.UUID:
+    document_id = getattr(document, "pk", document)
+    if not isinstance(document_id, uuid.UUID):
+        document_id = uuid.UUID(str(document_id))
+    return document_id
+
+
+def active_job(
+    document: Any,
+    steps: list[str] | tuple[str, ...],
+    *,
+    tenant_schema: str | None = None,
+) -> ProcessingJob | None:
+    """O job queued/running mais antigo do documento entre `steps`, se houver."""
+    return (
+        ProcessingJob.objects.filter(
+            tenant_schema=_resolve_schema(tenant_schema),
+            document_id=_document_uuid(document),
+            step__in=list(steps),
+            status__in=ProcessingJob.ACTIVE_STATUSES,
+        )
+        .order_by("id")
+        .first()
+    )
 
 
 def _table() -> str:
@@ -47,15 +97,8 @@ def enqueue(
     parcial `jobqueue_one_active_job_per_step` (no máximo um job queued/running
     por etapa). Num conflito, devolve o job ativo que já existia.
     """
-    schema = tenant_schema or getattr(connection, "schema_name", None)
-    if not schema or schema == get_public_schema_name():
-        raise ValueError(
-            "enqueue precisa de um tenant: chame com connection.set_tenant(...) "
-            "ou passe tenant_schema"
-        )
-    document_id = getattr(document, "pk", document)
-    if not isinstance(document_id, uuid.UUID):
-        document_id = uuid.UUID(str(document_id))
+    schema = _resolve_schema(tenant_schema)
+    document_id = _document_uuid(document)
 
     policy = policy_for(step)
     now = timezone.now()

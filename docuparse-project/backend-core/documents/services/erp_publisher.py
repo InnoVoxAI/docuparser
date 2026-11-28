@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from django.conf import settings
-from django.db import connection
+from django.db import connection, transaction
 from docuparse_events import event_bus_from_env
 from docuparse_observability import log_event
 from events import ERPIntegrationRequestedEvent
+from jobqueue.models import ProcessingJob
+from jobqueue.services import enqueue, queue_mode
 
 from documents.models import Document, ERPIntegrationAttempt, IntegrationSettings
 from documents.services.approved_exporter import export_approved_document_json
@@ -83,10 +85,18 @@ def publish_erp_integration_requested(
     event_bus_from_env(settings.DOCUPARSE_LOCAL_EVENT_DIR).publish(
         "erp.integration.requested", event
     )
-    document.transition_to(Document.Status.ERP_INTEGRATION_REQUESTED)
-    if mode != IntegrationSettings.SuperlogicaMode.DISABLED:
-        # Sem worker de eventos no deploy: o conector roda em processo, com tenant.
-        submit_erp_dispatch(event)
+    if queue_mode():
+        # AR-31: o job existe se, e só se, a transição foi gravada. Com DISABLED
+        # não enfileira (de propósito: nada pode ir ao ERP por engano).
+        with transaction.atomic():
+            document.transition_to(Document.Status.ERP_INTEGRATION_REQUESTED)
+            if mode != IntegrationSettings.SuperlogicaMode.DISABLED:
+                _enqueue_erp_dispatch(document, event)
+    else:
+        document.transition_to(Document.Status.ERP_INTEGRATION_REQUESTED)
+        if mode != IntegrationSettings.SuperlogicaMode.DISABLED:
+            # Sem worker de eventos no deploy: o conector roda em processo, com tenant.
+            submit_erp_dispatch(event)
     log_event(
         logger,
         "erp.integration.requested published",
@@ -97,6 +107,23 @@ def publish_erp_integration_requested(
         approved_export_path=str(export_path) if export_path else "",
     )
     return event
+
+
+def _enqueue_erp_dispatch(document: Document, event: dict) -> None:
+    job, created = enqueue(
+        document,
+        ProcessingJob.Step.ERP_DISPATCH,
+        triggered_by="erp.integration.requested",
+        payload=event,
+    )
+    if not created:
+        # Já há um envio na fila ou em curso: o worker não reenvia (max_attempts=1),
+        # e este pedido não cria outro.
+        logger.warning(
+            "erp_dispatch_already_active | document_id=%s | job_id=%s",
+            document.id,
+            job.id,
+        )
 
 
 def _canonical_payload(document: Document, tenant_slug: str) -> dict:

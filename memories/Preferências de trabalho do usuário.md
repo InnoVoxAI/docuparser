@@ -23,3 +23,6 @@ tags:
   usuário abre o PR. **Deploy em hml só no final de todas as modificações**, não a cada
   AR. **Por quê:** pedido do usuário em 2026-11-27, depois do AR-23. Ao fim de cada
   sessão, entregar um prompt pronto para a próxima tarefa.
+- Commits direto em `dev` (nunca em `main`), sem branch de feature nem PR intermediário.
+  **Por quê:** em 2026-11-28 (AR-31) o usuário disse "faça em dev mesmo, único
+  desenvolvedor". Isso substitui o "commit na branch e o usuário abre o PR" da linha acima.

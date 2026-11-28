@@ -28,7 +28,8 @@
   atualize uma nota no basic-memory (`docuparser`) e, se mudou arquitetura, atualize
   `docs/architecture.md` e o CLAUDE.md (a lista de backends muda se o langextract for
   fundido).
-- Commits só quando o usuário pedir, e numa branch (não em `dev` nem em `main`).
+- Commits só quando o usuário pedir. Desde o AR-31 (2026-11-28) o usuário pede commit **direto em
+  `dev`** (único desenvolvedor). Nunca em `main`. Na dúvida, pergunte.
 
 ## Armadilhas conhecidas (não "consertar")
 - `SuperlogicaMode.DISABLED` deixa o documento em ERP_INTEGRATION_REQUESTED. **É de
@@ -51,15 +52,33 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-27, 16ª sessão)
+## Próxima sessão (estado em 2026-11-28, 17ª sessão)
 
 **Ritmo pedido pelo usuário:** uma AR-* por sessão, não uma fase inteira.
 
 Já estão em `dev`: AR-01, AR-02, AR-03 (código, #73), AR-04 (imagem e compose), AR-07 (#75),
 AR-20, AR-21 (#77), AR-23 (#76), AR-24, AR-25, AR-26 (código do sweeper, #78), AR-27 (#79), AR-10 (código, #80), AR-11 (docs, #81; o k8s segue em
 `chore/docuparser-worker-flags-off` @ ac61b87, sem push), AR-12 (#82), AR-13 (#83), AR-14 (#84), AR-30 (#86),
-AR-32 (#87), AR-05 (código, #88) e AR-70 (sed da tag no CI, #89).
+AR-32 (#87), AR-05 (código, #88), AR-70 (sed da tag no CI, #89) e AR-31 (commit direto em `dev`,
+17ª sessão).
 **A fase 1 está encerrada.**
+
+**AR-31 feito (17ª sessão)**, commitado direto em `dev` a pedido do usuário (único desenvolvedor;
+a regra "branch, não `dev`" deixou de valer para ele). As rotas enfileiram quando
+`DOCUPARSE_PROCESSING_MODE=queue`. O padrão `thread` não muda nada, e hml e prod seguem em `thread`
+até o AR-34/35. Resumo (detalhes em "Como ficou" no AR-31 do tasks.md e em `docs/TECHNICAL.md`,
+"Fila durável"):
+- `document_received_event_view`: o consume e o `enqueue(ocr)` ficam no mesmo `atomic`.
+  `publish_erp_integration_requested`: `transition_to` e `enqueue(erp_dispatch, payload=evento)`
+  no mesmo `atomic`, sem enfileirar com `DISABLED`.
+- O retry de etapa e o reprocess respondem **202** `{job_id, status, step, document_id}`. O **409**
+  `{detail, job_id}` sai de qualquer job ativo de ocr ou extraction do documento.
+- Nome do run: `payload["run_name"]` (`retry_<step>`), lido em `jobqueue/dispatch.py:run_name_for`
+  e herdado pela extração encadeada. **O `retry_ocr` em fila encadeia a extração** (decisão do
+  usuário).
+- O reprocess já manda `payload={"force": true}`. **O AR-33 precisa lê-lo** (OCR idempotente
+  com exceção para o `force`). Até lá, o job `ocr` sempre chama o backend-ocr.
+- O front não mudou. Em `queue`, o texto novo do reprocess só aparece num refresh seguinte.
 
 **AR-05 e o CronJob do sweeper (AR-70).** O código e o CI já estão em `dev`; falta o repo k8s:
 - `fix/ar-05-blocking-routes` (#88): ocr, langextract e com chamavam I/O bloqueante
@@ -193,9 +212,9 @@ agente faz o commit na branch, a partir de `dev`, e o usuário abre o PR. Ao fim
 entregar um prompt pronto para a próxima tarefa.
 
 Por onde continuar, em ordem:
-1. **AR-31** (`enqueue` nas rotas + flag `DOCUPARSE_PROCESSING_MODE`), depois AR-33, AR-34 e AR-35,
-   uma por sessão, conforme o tasks.md. O AR-32 está em `feat/ar-32-run-worker`; se ainda não estiver
-   em `dev`, parta dela. O deploy da fase 2 segue a ordem do AR-35.
+1. **AR-33** (idempotência por `(documento, etapa)`, `transition_locked`, efeito da falha definitiva
+   no documento e duplicado por sha256), depois AR-34 e AR-35, uma por sessão, conforme o tasks.md.
+   AR-30, AR-31 e AR-32 já estão em `dev`. O deploy da fase 2 segue a ordem do AR-35.
 2. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
    acabaram:
    a. gerar a tag a partir de `dev` (já com o AR-05, #88, e o AR-70, #89). Desde o AR-21, o push em main/staging só faz o build

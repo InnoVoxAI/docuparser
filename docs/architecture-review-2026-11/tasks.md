@@ -270,6 +270,22 @@ comportamento.
   (`jobqueue/dispatch.py:DOCUMENT_RUN_NAME`); para o retry de etapa manter o nome `retry_<step>` no
   dashboard, o AR-31 precisa passar o nome do run pelo job (por exemplo, `payload["run_name"]`) e
   ajustar o `dispatch`.
+- **Como ficou (2026-11-28, commit em `dev`):** desenho aprovado pelo usuário, com as recomendações.
+  (1) A flag é lida em `core/settings.py` por `core/env.py:env_choice` (valor inválido →
+  `ImproperlyConfigured`), e as rotas a consultam a cada chamada com `jobqueue.services.queue_mode()`.
+  (2) O nome do run vai em `payload["run_name"]`: `dispatch.run_name_for` o lê, e o encadeamento
+  ocr → extraction o herda. Assim, **o `retry_ocr` em fila encadeia a extração** no mesmo run
+  `retry_ocr` (em `thread`, o retry de OCR roda só o OCR). (3) O 409 do retry e do reprocess sai de
+  **qualquer** job ativo de `ocr` ou `extraction` do documento (`services.active_job`, checado antes
+  do enqueue), e não só da mesma etapa. A constraint cobre a corrida na mesma etapa. O corpo é
+  `{detail, job_id}`. (4) O reprocess usa o run `document_processing` e já manda `payload={"force":
+  true}`, que o AR-33 vai ler. O `REJECTED → RECEIVED` fica no mesmo `atomic` e volta num 409.
+  (5) O 202 é `{job_id, status, step, document_id}`. O front não precisou mudar: o reprocess
+  (`useDocumentMutations.ts`) ignora o corpo, e o retry de etapa não tem chamador no front.
+  No ERP, `transition_to` e `enqueue` vão para um `atomic` próprio (vira savepoint se já houver
+  transação). Com um job `erp_dispatch` ativo, só loga `erp_dispatch_already_active`. Os
+  `triggered_by` dos jobs são `document.received`, `erp.integration.requested`, `reprocess_ocr` e o
+  username do retry.
 
 ### AR-32 · Comando `run_worker`
 - **Escopo:** `manage.py run_worker [--concurrency 2] [--poll-interval 2] [--steps ocr,extraction,erp_dispatch]`.

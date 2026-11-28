@@ -514,12 +514,16 @@ class Worker:
             ):
                 # Mesma transação do `done`: o job de extração existe se, e só
                 # se, o OCR ficou concluído.
-                from jobqueue.services import enqueue
+                from jobqueue.services import RUN_NAME_KEY, enqueue
 
+                # A extração continua no mesmo run do OCR, inclusive com o
+                # nome (`retry_ocr` encadeia a extração no próprio run).
+                run_name = job.payload.get(RUN_NAME_KEY)
                 enqueue(
                     job.document_id,
                     ProcessingJob.Step.EXTRACTION,
                     triggered_by=job.triggered_by,
+                    payload={RUN_NAME_KEY: run_name} if run_name else None,
                     orchestration_run_id=job.orchestration_run_id,
                     tenant_schema=job.tenant_schema,
                 )

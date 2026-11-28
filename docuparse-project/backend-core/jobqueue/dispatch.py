@@ -20,13 +20,20 @@ from docuparse_orchestrator._run_context import current_attempt_override
 from docuparse_orchestrator.context import orchestration_run
 
 from jobqueue.models import ProcessingJob
+from jobqueue.services import RUN_NAME_KEY
 
 if TYPE_CHECKING:
     from jobqueue.worker import ClaimedJob
 
 # Mesmo nome do run aberto pelo pool em memória (processing_queue.py), para o
-# dashboard de processos ler os dois modos do mesmo jeito.
+# dashboard de processos ler os dois modos do mesmo jeito. O job pode trocá-lo
+# por `payload["run_name"]` (o retry de etapa usa `retry_<step>`, AR-31).
 DOCUMENT_RUN_NAME = "document_processing"
+
+
+def run_name_for(job: ClaimedJob) -> str:
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    return payload.get(RUN_NAME_KEY) or DOCUMENT_RUN_NAME
 
 
 @dataclass(frozen=True)
@@ -64,7 +71,7 @@ def _run_task(job: ClaimedJob, task_fn: Any, *args: Any, **kwargs: Any) -> StepR
     attempt_token = current_attempt_override.set(job.attempts)
     try:
         with orchestration_run(
-            DOCUMENT_RUN_NAME,
+            run_name_for(job),
             run_id=job.orchestration_run_id,
             resume=True,
             document_id=str(job.document_id),

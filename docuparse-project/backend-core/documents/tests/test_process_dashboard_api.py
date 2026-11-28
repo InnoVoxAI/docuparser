@@ -7,10 +7,12 @@ from unittest.mock import patch
 from catalog.models import LayoutConfig, SchemaConfig
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from docuparse_orchestrator.context import orchestration_run
 from docuparse_storage import LocalStorage, document_original_key
+from jobqueue.models import ProcessingJob
+from jobqueue.worker import Worker
 from orchestrator.models import OrchestrationRun, TaskExecution
 from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -74,6 +76,61 @@ class ProcessDashboardAPITests(TestCase):
         document.file_uri = stored.uri
         document.save(update_fields=["file_uri"])
         return document
+
+    @override_settings(DOCUPARSE_PROCESSING_MODE="queue")
+    def test_queued_retry_runs_in_the_worker_and_shows_as_retry_run(self) -> None:
+        """AR-31: em modo fila, o retry responde 202 e o worker grava a execução
+        no run `retry_ocr` (encadeando a extração no mesmo run), atribuída a
+        quem clicou, como o retry síncrono do modo thread."""
+        with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            patch.dict(os.environ, {"DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir}),
+            self.settings(DOCUPARSE_LOCAL_STORAGE_DIR=storage_dir),
+        ):
+            document = self._create_document_with_file(storage_dir, "queued.pdf")
+
+            response = self.client.post(
+                reverse("document-retry-step", args=[document.id, "ocr"])
+            )
+            assert response.status_code == 202, response.content
+            job_id = response.json()["job_id"]
+
+            worker = Worker(alive_file=None)
+            with (
+                patch("documents.services.ocr_processor.OCRClient") as ocr_client,
+                patch(
+                    "documents.services.ocr_processor.LangExtractClient"
+                ) as langextract,
+            ):
+                ocr_client.return_value.process_document.return_value = {
+                    "raw_text": "texto da fila",
+                    "document_type": "digital_pdf",
+                    "engine_used": "mock",
+                }
+                langextract.return_value.extract_with_schema.return_value = {
+                    "fields": {},
+                    "confidence": 0.5,
+                }
+                for _ in range(2):  # ocr, depois a extração encadeada
+                    job = worker.claim_next("host:1:test")
+                    assert job is not None
+                    worker.run_job(job, "host:1:test")
+            connection.set_tenant(self.tenant)
+
+            assert ProcessingJob.objects.get(id=job_id).status == "done"
+            pipeline = self.client.get(
+                reverse("document-pipeline", args=[document.id])
+            ).json()
+            ocr_step = next(s for s in pipeline["steps"] if s["key"] == "ocr")
+            assert ocr_step["status"] == "OK"
+            assert ocr_step["executions"][0]["run_name"] == "retry_ocr"
+            assert ocr_step["executions"][0]["triggered_by"] == self.user.username
+            assert (
+                OrchestrationRun.objects.filter(
+                    document_id=document.id, name="retry_ocr"
+                ).count()
+                == 1
+            )
 
     def test_dashboard_reflects_full_pipeline_and_can_retry(self) -> None:
         with (

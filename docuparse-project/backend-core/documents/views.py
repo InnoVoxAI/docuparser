@@ -4,6 +4,7 @@ from io import BytesIO
 from catalog.models import SchemaConfig
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Prefetch, Q, TextField
 from django.db.models.functions import Cast
 from django.http import FileResponse, Http404, JsonResponse
@@ -14,6 +15,8 @@ from docuparse_orchestrator.context import orchestration_run
 from docuparse_orchestrator.decorators import task
 from docuparse_storage import get_storage
 from erp_import.credentials import CredentialsError, save_superlogica_tokens
+from jobqueue.models import ProcessingJob
+from jobqueue.services import active_job, enqueue, queue_mode
 from models.classifier import classify
 from rest_framework import status
 from rest_framework.decorators import (
@@ -66,6 +69,7 @@ from .services.process_dashboard import (
     document_ids_matching_stage,
     document_ids_matching_status_group,
     document_ids_with_error,
+    enqueue_retry_step,
     last_status_change_by_document,
     retry_step,
 )
@@ -270,21 +274,38 @@ def document_received_event_view(request):
     auth_error = _internal_token_error(request)
     if auth_error is not None:
         return auth_error
-    try:
-        document = consume_document_received(request.data)
-    except DuplicateDocumentError as exc:
-        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
     skip_auto = request.query_params.get("skip_auto_process", "").lower() in (
         "1",
         "true",
         "yes",
     )
-    if (
-        settings.DOCUPARSE_AUTO_PROCESS_OCR
-        and not document.raw_text_uri
-        and not skip_auto
-    ):
-        submit_document_processing(document.id)
+
+    def should_process(document) -> bool:
+        return (
+            settings.DOCUPARSE_AUTO_PROCESS_OCR
+            and not document.raw_text_uri
+            and not skip_auto
+        )
+
+    try:
+        if queue_mode():
+            # AR-31: o job de OCR e o documento entram no mesmo commit (o atomic
+            # do consume vira savepoint deste). Um evento repetido devolve o
+            # documento existente, e o enqueue devolve o job ativo sem duplicar.
+            with transaction.atomic():
+                document = consume_document_received(request.data)
+                if should_process(document):
+                    enqueue(
+                        document,
+                        ProcessingJob.Step.OCR,
+                        triggered_by="document.received",
+                    )
+        else:
+            document = consume_document_received(request.data)
+            if should_process(document):
+                submit_document_processing(document.id)
+    except DuplicateDocumentError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
     return Response(
         DocumentDetailSerializer(document).data, status=status.HTTP_201_CREATED
     )
@@ -375,6 +396,8 @@ def document_reprocess_ocr_view(request, document_id):
     if auth_error is not None:
         return auth_error
     document = get_object_or_404(Document, id=document_id)
+    if queue_mode():
+        return _enqueue_reprocess_ocr(document)
     if document.status == Document.Status.REJECTED:
         document.transition_to(Document.Status.RECEIVED)
     try:
@@ -391,6 +414,60 @@ def document_reprocess_ocr_view(request, document_id):
         )
     _auto_extract_ignoring_errors(document)
     return Response(DocumentDetailSerializer(document).data)
+
+
+def _job_accepted(job: ProcessingJob) -> Response:
+    """202 das rotas que enfileiram (AR-31). O front ignora o corpo hoje."""
+    return Response(
+        {
+            "job_id": job.id,
+            "status": job.status,
+            "step": job.step,
+            "document_id": str(job.document_id),
+        },
+        status=status.HTTP_202_ACCEPTED,
+    )
+
+
+class _ReprocessConflict(Exception):
+    def __init__(self, job: ProcessingJob) -> None:
+        super().__init__(job.id)
+        self.job = job
+
+
+def _enqueue_reprocess_ocr(document) -> Response:
+    """Modo fila: volta o rejeitado para RECEIVED e enfileira um OCR forçado.
+
+    O `force` só passa a valer no AR-33 (OCR idempotente). Com OCR ou extração
+    já ativos, responde 409 e a transição é desfeita junto (rollback).
+    """
+    try:
+        with transaction.atomic():
+            existing = active_job(
+                document, (ProcessingJob.Step.OCR, ProcessingJob.Step.EXTRACTION)
+            )
+            if existing is not None:
+                raise _ReprocessConflict(existing)
+            if document.status == Document.Status.REJECTED:
+                document.transition_to(Document.Status.RECEIVED)
+            job, created = enqueue(
+                document,
+                ProcessingJob.Step.OCR,
+                triggered_by="reprocess_ocr",
+                payload={"force": True},
+            )
+            if not created:
+                raise _ReprocessConflict(job)
+    except _ReprocessConflict as exc:
+        return Response(
+            {
+                "detail": "Já existe um processamento em andamento para este "
+                "documento — aguarde ele terminar.",
+                "job_id": exc.job.id,
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    return _job_accepted(job)
 
 
 def _validation_decision_body(
@@ -953,11 +1030,19 @@ def document_pipeline_view(request, document_id):
 def document_retry_step_view(request, document_id, step):
     get_object_or_404(Document, id=document_id)
     try:
+        if queue_mode():
+            job = enqueue_retry_step(
+                document_id, step, triggered_by=request.user.username
+            )
+            return _job_accepted(job)
         result = retry_step(document_id, step, triggered_by=request.user.username)
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except RetryAlreadyRunningError as exc:
-        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+        body = {"detail": str(exc)}
+        if exc.job_id is not None:
+            body["job_id"] = exc.job_id
+        return Response(body, status=status.HTTP_409_CONFLICT)
     return Response(
         {
             "status": result.status,

@@ -19,8 +19,10 @@ already present in backend-ocr:
     OPENROUTER_BASE_URL   (optional, defaults to https://openrouter.ai/api/v1)
     OPENROUTER_TIMEOUT    (optional, default 60 s)
 
-When the LLM call fails, every expected field is filled with EXTRACTION_NOT_FOUND
-so the human-validation step sees all fields with a clear placeholder.
+When the LLM call fails, `LLMExtractionError` is raised (the route turns it into
+HTTP 503 when it is worth retrying, HTTP 500 otherwise). Fields the LLM did answer
+but left as null are filled with EXTRACTION_NOT_FOUND so the human-validation step
+sees all fields with a clear placeholder.
 
 Environment variables:
     OPENROUTER_API_KEY   — required for LLM extraction
@@ -48,6 +50,24 @@ logger = logging.getLogger(__name__)
 # human reviewer knows it still needs to be filled.
 EXTRACTION_NOT_FOUND = "Valor não encontrado"
 
+# Status do OpenRouter em que o pedido certamente não foi processado (ou o
+# provedor pediu para tentar de novo). Segue a regra conservadora do core
+# (backend-core/documents/services/service_errors.py): a chamada é paga.
+_TRANSIENT_OPENROUTER_STATUS = frozenset({408, 429, 502, 503, 504})
+
+
+class LLMExtractionError(RuntimeError):
+    """A chamada ao LLM falhou e não há extração para devolver.
+
+    Antes a falha virava um resultado com todos os campos vazios e HTTP 200: o
+    job de extraction ficava done e o documento ia para a validação sem nada
+    (prod, 2026-11-28, modelo descontinuado no OpenRouter devolvendo 404).
+    """
+
+    def __init__(self, message: str, *, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
+
 
 def extract_with_llm(
     raw_text: str,
@@ -58,9 +78,9 @@ def extract_with_llm(
 ) -> ExtractedDocument:
     """Extract fields from raw_text using an LLM guided by schema_definition.
 
-    Falls back gracefully:
-    - If OPENROUTER_API_KEY is unset  → returns all fields as EXTRACTION_NOT_FOUND
-    - If LLM call or JSON parse fails  → same placeholder behaviour
+    Raises LLMExtractionError when the LLM cannot be called (missing
+    OPENROUTER_API_KEY / LANGEXTRACT_MODEL, HTTP error, empty answer) or its
+    answer cannot be parsed.
     """
     schema_id = schema_definition.get("schema_id") or "generic"
     schema_version = schema_definition.get("version") or "v1"
@@ -101,15 +121,18 @@ def extract_with_llm(
             len(extracted_fields),
         )
     except Exception as exc:
+        transient = isinstance(exc, LLMExtractionError) and exc.transient
         logger.error(
-            "langextract.llm_extractor.llm_call_failed | schema_id=%s tenant=%s error=%s",
+            "langextract.llm_extractor.llm_call_failed | schema_id=%s tenant=%s "
+            "transient=%s error=%s",
             schema_id,
             tenant_id,
+            transient,
             exc,
         )
-        extracted_fields = {
-            name: {"value": None, "confidence": 0.0} for name in field_names
-        }
+        if isinstance(exc, LLMExtractionError):
+            raise
+        raise LLMExtractionError(str(exc)) from exc
 
     # Replace missing/null values with EXTRACTION_NOT_FOUND so each field appears in the UI
     for name in field_names:
@@ -242,9 +265,13 @@ def _call_openrouter(user_prompt: str) -> str:
     timeout = int(os.getenv("OPENROUTER_TIMEOUT", "60"))
 
     if not api_key:
-        raise RuntimeError("OPENROUTER_API_KEY is not set — LLM extraction is disabled")
+        raise LLMExtractionError(
+            "OPENROUTER_API_KEY is not set — LLM extraction is disabled"
+        )
     if not model:
-        raise RuntimeError("LANGEXTRACT_MODEL is not set — LLM extraction is disabled")
+        raise LLMExtractionError(
+            "LANGEXTRACT_MODEL is not set — LLM extraction is disabled"
+        )
 
     payload = {
         "model": model,
@@ -297,17 +324,28 @@ def _call_openrouter(user_prompt: str) -> str:
             http_err.code,
             error_body[:500],
         )
-        raise RuntimeError(
-            f"OpenRouter HTTP {http_err.code}: {error_body[:200]}"
+        raise LLMExtractionError(
+            f"OpenRouter HTTP {http_err.code}: {error_body[:200]}",
+            transient=http_err.code in _TRANSIENT_OPENROUTER_STATUS,
         ) from http_err
+    except urllib.error.URLError as url_err:
+        # Não conectou (DNS, recusa, timeout de conexão): o pedido não chegou.
+        raise LLMExtractionError(
+            f"OpenRouter unreachable: {url_err.reason}", transient=True
+        ) from url_err
+    except TimeoutError as timeout_err:
+        # Timeout de leitura: o pedido chegou e pode ter sido cobrado.
+        raise LLMExtractionError(
+            f"OpenRouter read timeout after {timeout}s"
+        ) from timeout_err
 
     choices = body.get("choices") or []
     if not choices:
-        raise RuntimeError(f"OpenRouter returned empty choices: {body}")
+        raise LLMExtractionError(f"OpenRouter returned empty choices: {body}")
 
     content = (choices[0].get("message") or {}).get("content") or ""
     if not content:
-        raise RuntimeError("OpenRouter returned empty content")
+        raise LLMExtractionError("OpenRouter returned empty content")
 
     logger.debug("langextract.llm_extractor.raw_response | %.500s", content)
     return content

@@ -112,3 +112,99 @@ def test_health_responds_while_extraction_blocks(monkeypatch) -> None:
 
     assert health.status_code == 200
     assert released_in_time == [True]
+
+
+# --- Falha do LLM não pode virar 200 com campos vazios (prod, 2026-11-28) ---
+
+import io  # noqa: E402
+import urllib.error  # noqa: E402
+
+import pytest  # noqa: E402
+from domain import llm_extractor  # noqa: E402
+from domain.llm_extractor import LLMExtractionError, extract_with_llm  # noqa: E402
+
+
+def _post_extract():
+    return TestClient(app).post(
+        "/api/v1/extract",
+        json={"raw_text": BOLETO_TEXT, "schema_definition": BOLETO_SCHEMA},
+    )
+
+
+@pytest.mark.parametrize(("transient", "expected_status"), [(True, 503), (False, 500)])
+def test_extract_endpoint_returns_error_when_llm_fails(
+    monkeypatch, transient, expected_status
+) -> None:
+    def failing_llm(raw_text, schema_definition, **kwargs):
+        raise LLMExtractionError("OpenRouter HTTP 404: gone", transient=transient)
+
+    monkeypatch.setattr(app_module, "extract_with_llm", failing_llm)
+
+    response = _post_extract()
+
+    assert response.status_code == expected_status
+    body = response.json()
+    assert body["error"] == "llm_extraction_failed"
+    assert body["retryable"] is transient
+    assert "404" in body["detail"]
+
+
+def _openrouter_env(monkeypatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("LANGEXTRACT_MODEL", "qwen/qwen-2.5-7b-instruct")
+
+
+def _raise_http(code: int):
+    def fake_urlopen(req, timeout):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "err", {}, io.BytesIO(b'{"error":{"code":%d}}' % code)
+        )
+
+    return fake_urlopen
+
+
+@pytest.mark.parametrize(
+    ("code", "transient"), [(404, False), (401, False), (429, True), (503, True)]
+)
+def test_extractor_raises_on_openrouter_http_error(
+    monkeypatch, code, transient
+) -> None:
+    _openrouter_env(monkeypatch)
+    monkeypatch.setattr(llm_extractor.urllib.request, "urlopen", _raise_http(code))
+
+    with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+
+    assert exc_info.value.transient is transient
+    assert f"HTTP {code}" in str(exc_info.value)
+
+
+def test_extractor_connection_error_is_transient_and_read_timeout_is_not(
+    monkeypatch,
+) -> None:
+    _openrouter_env(monkeypatch)
+
+    def refused(req, timeout):
+        raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+    monkeypatch.setattr(llm_extractor.urllib.request, "urlopen", refused)
+    with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+    assert exc_info.value.transient is True
+
+    def read_timeout(req, timeout):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(llm_extractor.urllib.request, "urlopen", read_timeout)
+    with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+    assert exc_info.value.transient is False
+
+
+def test_extractor_missing_api_key_raises(monkeypatch) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("LANGEXTRACT_MODEL", "some/model")
+
+    with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+    assert exc_info.value.transient is False

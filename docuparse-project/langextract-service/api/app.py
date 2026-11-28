@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 
 from docuparse_observability.tracing import configure_tracing, is_telemetry_enabled
-from domain.llm_extractor import extract_with_llm
+from domain.llm_extractor import LLMExtractionError, extract_with_llm
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -26,6 +26,23 @@ app = FastAPI(
 )
 if is_telemetry_enabled():
     FastAPIInstrumentor.instrument_app(app)
+
+
+@app.exception_handler(LLMExtractionError)
+async def llm_extraction_error_handler(request: Request, exc: LLMExtractionError):
+    """Falha do LLM vira erro HTTP para o worker do core não marcar o job done.
+
+    503 quando vale tentar de novo (o core trata como TransientServiceError e
+    repete); 500 nos outros casos (PermanentServiceError, o job fica failed).
+    """
+    return JSONResponse(
+        status_code=503 if exc.transient else 500,
+        content={
+            "error": "llm_extraction_failed",
+            "detail": str(exc)[:400],
+            "retryable": exc.transient,
+        },
+    )
 
 
 @app.exception_handler(Exception)

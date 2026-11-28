@@ -53,7 +53,106 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 21ª sessão)
+## Próxima sessão (estado em 2026-11-28, 23ª sessão)
+
+**Quatro ARs do smoke feitos em `dev`, versão 0.0.17, nada no cluster.** Cada um teve o desenho
+aprovado pelo usuário antes de implementar. Commits (direto em `dev`):
+- `6b71f0b93` **AR-37**: OCR por imagem renderiza uma página por vez
+  (`backend-ocr/infrastructure/pdf_pages.py`), e um PDF acima de `OCR_MAX_SCANNED_PAGES` (padrão
+  30) recebe 422 sem renderizar. O core trata o 422 como permanente, e o documento vai para
+  OCR_FAILED na 1ª tentativa. k8s sem mudança: medir com `kubectl top` depois do deploy e só então
+  rever o limit de 1536Mi.
+- `e59c580f2` **AR-38**: durante o drain, a liveness do worker é gravada sem olhar as threads.
+  Log novo `jobqueue_job_started`.
+- `e4cdb6410` **AR-39**: `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` (padrão 300, antes 120 fixos) no
+  core; botão "Tentar extração de novo" no modal de logs da ingestão (`operations.access`);
+  mensagem legível (`shared/utils/errorMessages.ts:describeStepError`) com o erro cru em
+  "Detalhes técnicos". O langextract **não** é serial no código (`run_in_threadpool`); a
+  concurrency do worker segue 2. Rever com as durações de `jobqueue_job_started`/`finished`.
+- `cedc8d883` **AR-66**: o com chama o core antes de publicar `document.received`; num 409, não
+  publica e apaga o original.
+- `cbb8322de`: formatação do prettier em arquivos do front que estavam fora do padrão.
+- `4772bbe04`: versão 0.0.17 no `pyproject.toml` e no `uv.lock` da raiz.
+- Em paralelo, outra sessão fez o AR-67 (`36186f02a`, langextract devolve 503/500 quando o LLM
+  falha) e registrou o AR-68 e o smoke de prod (parte E) no `work_in_progress.md`.
+
+**Próximo passo: deploy da 0.0.17** (só com a confirmação do usuário em cada passo). Não há
+manifest novo, então basta: push de `dev` → Backend CI verde → PR `dev`→`staging` → CI inteiro →
+`staging`→`main`. Depois, smoke:
+- Upload normal até VALIDATION_PENDING.
+- PDF escaneado com mais de 30 páginas → OCR_FAILED na 1ª tentativa, com a mensagem de páginas
+  demais no modal.
+- `kubectl top` do OCR num PDF escaneado de 20 a 30 páginas.
+- Botão "Tentar extração de novo" numa extração `failed`.
+- Upload duplicado → 409, e `XLEN document.received` não cresce.
+- Drain do worker sem `jobqueue_worker_thread_dead`.
+
+Lembretes: a troca do `LANGEXTRACT_MODEL` no config-map de prod (AR-67) fica com o usuário.
+Conferir se o job 7 de hml (OCR do PDF de 170 páginas) terminou `failed`; o prompt da 23ª sessão
+pedia isso ao Claude do host, e esta sessão não viu o resultado.
+
+Notas de teste:
+- `jobqueue/tests/test_worker.py::ChainingAndRunTests::test_chained_extraction_without_run_name_keeps_an_empty_payload`
+  falhou uma vez rodando jobqueue e documents juntos e passou em todas as outras execuções
+  (isolado, no arquivo e na suíte jobqueue). Parece depender da ordem.
+- No front, 14 testes de `src/__tests__/flows.test.tsx` e `pagination.test.tsx` já falhavam antes
+  (não acham o texto "Inbox").
+- O hook `frontend-prettier` roda `prettier --write .` em todo o front. O usuário aceita qualquer
+  mudança do prettier: commite os arquivos reformatados (preferência no basic-memory).
+
+---
+
+## Estado anterior (22ª sessão), mantido como histórico
+
+**Deploy da fase 2 feito (22ª sessão), em hml E prod, versão 0.0.16.** Prod entrou junto por
+decisão do usuário (ainda sem usuários). Hoje `dev` = `staging` = `main` = `0b6d2051e`
+(bump para 0.0.16). Rollback: a imagem 0.0.15 (gerada de `b497651db`) continua no registry;
+reverter os 7 merges do repo k8s e repor `:0.0.15` nas linhas `image:` de `hml/` e `prod/`. A
+migration do `jobqueue` só adiciona tabela e a 0.0.15 a ignora.
+
+Como foi feito (repetir esta ordem num próximo deploy com manifest novo que use imagem nova):
+1. Bump de `version` no `pyproject.toml` **e** no `uv.lock` da raiz. Sem bump, o CI gera a mesma
+   tag e sobrescreve a imagem antiga no registry (perde o rollback).
+2. Push de `dev`, Backend CI verde.
+3. PRs do repo k8s mergeados **antes** do build, um por vez: debug-off, core-release,
+   events-config, worker-flags-off, probes-resources, sweep-cronjob, core-worker. Os pods novos
+   do core e do worker ficam em `Init:CrashLoopBackOff`/`CrashLoopBackOff` com a 0.0.15
+   (`exec: "release"`/`"worker"` not found) e os antigos seguem no ar. Não precisa trocar as linhas
+   `image:` à mão: o sed do CI (AR-70) troca todas as da pasta do serviço.
+4. PR `dev` → `staging`, esperar o CI inteiro; só então `staging` → `main` (os dois CIs fazem push
+   no repo k8s e brigariam se rodassem juntos).
+5. Backfill `enqueue_pending_documents` por `kubectl exec` no worker, `--dry-run` antes.
+
+Smoke (feito por um Claude no host do cluster, com o usuário no navegador):
+- hml: pods Ready em 0.0.16, release com `jobqueue.0001_initial`, sweep rodando a cada 30 min
+  (0 presos), `XLEN document.received` = 145, upload → `ocr` → `extraction` →
+  `VALIDATION_PENDING` → validação, dedupe por sha256 com 409. Desligamento gracioso
+  (`delete pod` durante a extração): drain de 113 s, jobs terminaram, sem `grace_expired`.
+  Durabilidade (`delete pod --grace-period=0 --force`): `jobqueue_job_reaped` 124 s depois,
+  extração rodou de novo (attempt 2/5) e terminou uma vez só (um único 200 no langextract).
+- prod: parte A ok (pods, imagens, release, sweep das 15:30). **Falta o smoke funcional de prod
+  (upload até VALIDATION_PENDING)**; `document.received` ainda não existe no Redis de prod
+  (nenhum upload desde o deploy).
+- `kubectl top` (sem carga → com carga, hml): core 192→250Mi, worker 138→156Mi, com 72→103Mi,
+  langextract 67Mi, ocr 124Mi e estoura 1536Mi num PDF escaneado de 170 páginas. CPU 1–26m.
+
+Achados do smoke, já no `work_in_progress.md`: AR-37 (OCR OOM com PDF escaneado grande vira
+poison pill), AR-38 (liveness do worker no drain; não duplica, o heartbeat do banco continua),
+AR-39 (langextract serial + `ReadTimeout` permanente com concurrency=2) e AR-66 (com publica
+evento antes do 409). Notas que **não** são bug: `jobqueue_reaper_pass` só loga quando age;
+`jobqueue_table_missing` no boot do worker é corrida com o initContainer e passa sozinho; o
+`migrate_schemas` marca `jobqueue.0001` no tenant, mas a tabela só existe no public (o app está
+só em SHARED_APPS). Fora do DocuParser: o nó `condor2710` tem
+`fs.inotify.max_user_instances=128` e o `kubectl logs -f` falha com "too many open files"
+(o usuário sobe para 1024 no host).
+
+Pendente operacional: em hml o job 7 (`ocr` do PDF de 170 páginas, doc 5c6671d6) estava em
+attempt 4/5, com a última tentativa por volta das 16:13 UTC de 2026-11-28. Ela derruba o OCR
+de hml mais uma vez, e depois o job vai para `failed`. Conferir se terminou assim.
+
+---
+
+Estado anterior (21ª sessão), mantido como histórico:
 
 **Ritmo pedido pelo usuário:** uma AR-* por sessão, não uma fase inteira.
 
@@ -284,7 +383,7 @@ fazer o backend-ocr repassar o status real do OpenRouter.
 Como ficou o AR-26: `sweep_stuck_processing` também fecha a extração presa em
 `metadata.extraction.state="running"`. O CronJob está em `chore/docuparser-sweep-cronjob` (acima).
 
-Pendentes no repo k8s, sem push: `chore/docuparser-debug-off` @ ceebf26 (AR-03),
+(Mergeadas no main do repo k8s em 2026-11-28, 22ª sessão.) Eram pendentes no repo k8s: `chore/docuparser-debug-off` @ ceebf26 (AR-03),
 `chore/docuparser-core-release` (AR-04), `chore/docuparser-events-config` @ eae066f (AR-10) e
 `chore/docuparser-worker-flags-off` @ ac61b87 (AR-11), `chore/docuparser-probes-resources` @ 59d1aab
 (AR-05, sobre o `core-release`), `chore/docuparser-sweep-cronjob` @ fd62e76 (AR-70 e AR-35; o origin
@@ -297,8 +396,7 @@ agente faz o commit na branch, a partir de `dev`, e o usuário abre o PR. Ao fim
 entregar um prompt pronto para a próxima tarefa.
 
 Por onde continuar, em ordem:
-1. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
-   acabaram:
+1. ~~**Deploy final em hml**~~ **feito em 2026-11-28 (22ª sessão), em hml e prod; ver o topo desta seção.** Falta o smoke funcional de prod e os AR-37/38/39/66. Texto original:
    a. gerar a tag a partir de `dev` (já com o AR-05, #88, o AR-70, #89, a fila do AR-30 a AR-34 e as correções do AR-36). Desde o AR-21, o push em main/staging só faz o build
       se o Backend CI passar. Em emergência, use `workflow_dispatch` com `skip_tests`;
    b. com essa tag em hml, mergear `chore/docuparser-core-release` (AR-04: initContainer

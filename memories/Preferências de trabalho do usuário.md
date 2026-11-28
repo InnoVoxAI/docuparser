@@ -26,3 +26,9 @@ tags:
 - Commits direto em `dev` (nunca em `main`), sem branch de feature nem PR intermediário.
   **Por quê:** em 2026-11-28 (AR-31) o usuário disse "faça em dev mesmo, único
   desenvolvedor". Isso substitui o "commit na branch e o usuário abre o PR" da linha acima.
+- Mudanças de formatação feitas pelo prettier (hook `frontend-prettier`, que roda
+  `prettier --write .` em todo o front) são sempre aceitas: commitar os arquivos
+  reformatados (de preferência num commit `style(front): ...` à parte) em vez de
+  descartá-los ou pular o hook. **Por quê:** em 2026-11-28 (AR-39) o usuário disse "sempre,
+  qualquer modificação pelo prettier, pode aceitar". Vale acima do "manter formatação não
+  relacionada fora do patch" do CLAUDE.md para o caso do prettier.

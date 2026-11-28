@@ -495,7 +495,7 @@ comportamento.
 - **Compose:** **já feito no AR-34** (serviço `backend-core-worker`, `command: ["worker"]`, mesmas
   âncoras do `backend-core`, `depends_on` no release, postgres, minio, backend-ocr e
   langextract-service). Falta validar com `docker compose config` no scratchpad.
-- **k8s** (repo `innovox-kubernetes-deployments`, branch nova a partir de `main`, depois de
+- **k8s** (repo `innovox-kubernetes-deployments`, branch nova empilhada em
   `chore/docuparser-probes-resources` e `chore/docuparser-core-release`):
   `apps/docuparser/{hml,prod}/docuparser-core/worker-deployment.yaml`. Fica em `docuparser-core/`
   para pegar o `sed` da tag (`ci/ar-70-cronjob-image-tag` estende o sed a `docuparser-core/*.yaml`).
@@ -532,6 +532,22 @@ comportamento.
   compose config` validado no scratchpad com `-p docuparse`; merge simulado com as branches k8s
   pendentes sem conflito.
 - **Depende de:** AR-34, AR-05 (`chore/docuparser-probes-resources`) e AR-04 (`chore/docuparser-core-release`).
+- **Como ficou (2026-11-28, repo k8s sem push; docs em `dev`):** decisões do usuário, todas as
+  recomendações. (1) A branch `chore/docuparser-core-worker` @ 7c579fe parte de
+  `chore/docuparser-probes-resources` (e não de `main`). (2) O CronJob mudou num commit novo em
+  `chore/docuparser-sweep-cronjob` (fd62e76). (3) `GUNICORN_WORKERS: "2"` foi para o `env:` do
+  container web, e não para a `config-map.yaml`: só o web usa, e a ConfigMap compartilhada é lida
+  também pelo worker, pelo CronJob e pelo release (e mexer nela conflitaria com três branches).
+  (4) O backfill roda por `kubectl exec deploy/docuparser-core-worker -- uv run --frozen python
+  manage.py enqueue_pending_documents --dry-run` (depois sem `--dry-run`), documentado em
+  `docs/TECHNICAL.md`, "Worker da fila no k3s". Não há Job: na pasta sincronizada pelo ArgoCD ele
+  seria imutável, e o sed da tag quebraria o sync. Outras escolhas: `strategy: Recreate`; label
+  `app: docuparser-core-worker`, para não cair no Service do web; startup 10 s × 18 e liveness
+  30 s × 3, com `sh -c 'test $(( $(date +%s) - $(stat -c %Y /tmp/worker-alive) )) -lt 90'`.
+  **Achado:** o worker precisa da `docuparser-events-config` (o `erp_dispatch` publica eventos, e o
+  AR-10 tirou `DOCUPARSE_EVENT_BUS` da ConfigMap principal). Mergeie `events-config` antes, ou o pod
+  fica em `CreateContainerConfigError`. O repo k8s não tinha `DOCUPARSE_PROCESSING_*`, então não
+  houve o que remover. `kubectl apply --dry-run` não rodou, por falta de acesso.
 
 ### AR-36 · Testes de ponta a ponta da fila
 - **Escopo:** `jobqueue/tests/test_durable_pipeline.py`, com backend-ocr e langextract mockados, Postgres real e

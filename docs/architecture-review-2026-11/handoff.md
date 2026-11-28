@@ -53,7 +53,7 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 19ª sessão)
+## Próxima sessão (estado em 2026-11-28, 20ª sessão)
 
 **Ritmo pedido pelo usuário:** uma AR-* por sessão, não uma fase inteira.
 
@@ -61,8 +61,23 @@ Já estão em `dev`: AR-01, AR-02, AR-03 (código, #73), AR-04 (imagem e compose
 AR-20, AR-21 (#77), AR-23 (#76), AR-24, AR-25, AR-26 (código do sweeper, #78), AR-27 (#79), AR-10 (código, #80), AR-11 (docs, #81; o k8s segue em
 `chore/docuparser-worker-flags-off` @ ac61b87, sem push), AR-12 (#82), AR-13 (#83), AR-14 (#84), AR-30 (#86),
 AR-32 (#87), AR-05 (código, #88), AR-70 (sed da tag no CI, #89), AR-31 (commit direto em `dev`,
-17ª sessão), AR-33 (commit direto em `dev`, 18ª sessão) e AR-34 (commit direto em `dev`, 19ª sessão).
-**A fase 1 está encerrada.**
+17ª sessão), AR-33 (commit direto em `dev`, 18ª sessão), AR-34 (commit direto em `dev`, 19ª sessão)
+e AR-35 (repo k8s sem push; docs em `dev`, 20ª sessão). **A fase 1 está encerrada.**
+
+**AR-35 feito (20ª sessão).** Desenho aprovado com as quatro recomendações. Detalhes em "Como ficou"
+no AR-35 do tasks.md e em `docs/TECHNICAL.md`, "Worker da fila no k3s".
+- `chore/docuparser-core-worker` @ 7c579fe (repo k8s, **empilhada em `probes-resources`**, sem push):
+  `docuparser-core/worker-deployment.yaml` em hml e prod (1 réplica, `Recreate`, `args: ["worker"]`,
+  grace de 360 s, startup e liveness por exec em `/tmp/worker-alive` < 90 s, resources do web) e
+  `GUNICORN_WORKERS: "2"` no `env:` do container web.
+- `chore/docuparser-sweep-cronjob` ganhou o commit fd62e76 (`*/30`, `--older-than-minutes 60`).
+- **O worker depende da `docuparser-events-config`** (o `erp_dispatch` publica eventos). Mergeie
+  `events-config` antes, ou o pod fica em `CreateContainerConfigError`.
+- Backfill por `kubectl exec` no pod do worker, depois do rollout (sem Job). O comando está no
+  TECHNICAL.md e no passo (b) do deploy final, abaixo.
+- Merge simulado das 7 branches sem conflito; 38 documentos YAML válidos; `docker compose config`
+  ok. `kubectl apply --dry-run` não rodou (sem acesso).
+- O AR-36 (testes de ponta a ponta) é só código e não depende do k8s.
 
 **AR-34 feito (19ª sessão)**, commitado direto em `dev`. Desenho aprovado com as seis
 recomendações. **A fila é o único modo**: saíram `processing_queue.py`, a flag
@@ -147,9 +162,9 @@ até o AR-34/35. Resumo (detalhes em "Como ficou" no AR-31 do tasks.md e em `doc
   readiness `/api/ocr/ready` ou `/ready`; `startupProbe` só no core. Os resources têm request de
   CPU e só limite de memória (core e init 1Gi, com 512Mi, ocr 1536Mi, langextract 512Mi). São
   **estimativas**: ajuste com `kubectl top pods --containers` depois do smoke.
-- `chore/docuparser-sweep-cronjob` @ f4df0d8 (repo k8s, a partir de `origin/main`):
-  `docuparser-core/cronjob.yaml` em hml e prod, `*/10`, `Forbid`, `activeDeadlineSeconds: 300`,
-  `--older-than-minutes 30`.
+- `chore/docuparser-sweep-cronjob` @ fd62e76 (repo k8s, a partir de `origin/main`):
+  `docuparser-core/cronjob.yaml` em hml e prod, `Forbid`, `activeDeadlineSeconds: 300`; nasceu com
+  `*/10` e 30 min (f4df0d8), e o AR-35 o passou para `*/30` e `--older-than-minutes 60`.
 Valores e motivos em `work_in_progress.md` (AR-05 e AR-70) e em `docs/TECHNICAL.md` ("Probes
 e resources no k3s").
 
@@ -256,22 +271,21 @@ Como ficou o AR-26: `sweep_stuck_processing` também fecha a extração presa em
 Pendentes no repo k8s, sem push: `chore/docuparser-debug-off` @ ceebf26 (AR-03),
 `chore/docuparser-core-release` (AR-04), `chore/docuparser-events-config` @ eae066f (AR-10) e
 `chore/docuparser-worker-flags-off` @ ac61b87 (AR-11), `chore/docuparser-probes-resources` @ 59d1aab
-(AR-05, sobre o `core-release`) e `chore/docuparser-sweep-cronjob` @ f4df0d8 (AR-70).
-`debug-off` e `core-release` já estão no origin. O merge das seis, em sequência, foi simulado
-sem conflito, e os 36 documentos YAML de `apps/docuparser` resultantes são válidos.
+(AR-05, sobre o `core-release`), `chore/docuparser-sweep-cronjob` @ fd62e76 (AR-70 e AR-35; o origin
+está em f4df0d8) e `chore/docuparser-core-worker` @ 7c579fe (AR-35, sobre o `probes-resources`, sem
+nenhum push). O merge das sete, em sequência, foi simulado sem conflito, e os 38 documentos YAML de
+`apps/docuparser` resultantes são válidos.
 
 **Deploy só no final** (pedido do usuário em 2026-11-27): nada vai para hml a cada AR. O
 agente faz o commit na branch, a partir de `dev`, e o usuário abre o PR. Ao fim da sessão,
 entregar um prompt pronto para a próxima tarefa.
 
 Por onde continuar, em ordem:
-1. **AR-35** (deployment `docuparser-core-worker` no k8s, CronJob do sweeper em `*/30`/60 min,
-   `GUNICORN_WORKERS` na ConfigMap, Job ou comando do backfill), depois o AR-36 (testes de ponta a
-   ponta), uma por sessão, conforme o tasks.md. AR-30 a AR-34 já estão em `dev`. O deploy da fase 2
-   segue a ordem do AR-35.
+1. **AR-36** (testes de ponta a ponta da fila, `jobqueue/tests/test_durable_pipeline.py`), conforme o
+   tasks.md. AR-30 a AR-35 já estão feitos. O deploy da fase 2 segue a ordem do AR-35.
 2. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
    acabaram:
-   a. gerar a tag a partir de `dev` (já com o AR-05, #88, e o AR-70, #89). Desde o AR-21, o push em main/staging só faz o build
+   a. gerar a tag a partir de `dev` (já com o AR-05, #88, o AR-70, #89, e a fila do AR-30 a AR-34). Desde o AR-21, o push em main/staging só faz o build
       se o Backend CI passar. Em emergência, use `workflow_dispatch` com `skip_tests`;
    b. com essa tag em hml, mergear `chore/docuparser-core-release` (AR-04: initContainer
       `args: ["release"]`, que quebra na 0.0.15 por falta de ENTRYPOINT),
@@ -279,20 +293,25 @@ Por onde continuar, em ordem:
       `chore/docuparser-worker-flags-off` (AR-11, este independe da tag). Na
       0.0.15 a string `"False"` ainda conta como verdadeira, então a ConfigMap do DEBUG só
       vale com a tag nova. Depois, `chore/docuparser-probes-resources` (AR-05; com a 0.0.15 um
-      OCR longo derruba a liveness) e `chore/docuparser-sweep-cronjob` (AR-70). A ordem
-      simulada sem conflito foi: debug-off, core-release, events-config, worker-flags-off,
-      probes-resources, sweep-cronjob.
+      OCR longo derruba a liveness), `chore/docuparser-sweep-cronjob` (AR-70/AR-35) e
+      `chore/docuparser-core-worker` (AR-35). **Com a tag do AR-34, o web só enfileira: o worker
+      tem de entrar no mesmo sync**, e depois do `events-config`. A ordem simulada sem conflito
+      foi: debug-off, core-release, events-config, worker-flags-off, probes-resources,
+      sweep-cronjob, core-worker.
       **Atenção à tag:** o sed do CI só roda no build. O initContainer do `core-release` e o
-      `cronjob.yaml` chegam com `image: ...:0.0.15` e ficariam nela até o próximo build. Na
+      `cronjob.yaml` (e o `worker-deployment.yaml`) chegam com `image: ...:0.0.15` e ficariam nela até o próximo build. Na
       0.0.15, o `args: ["release"]` quebra, porque ela não tem ENTRYPOINT. Antes de mergear,
       troque nessas branches todas as linhas `image: registry.innovox.ai/docuparser-core:` para
-      a tag nova (`grep -rn "docuparser-core:" apps/docuparser`). O ArgoCD sincroniza `main`
-      sozinho;
+      a tag nova (`grep -rn "docuparser-core:" apps/docuparser`, 8 linhas). O ArgoCD sincroniza
+      `main` sozinho. Quando os pods antigos saírem, rode o backfill no worker, primeiro em
+      simulação: `kubectl -n docuparser-hml exec deploy/docuparser-core-worker -- uv run --frozen
+      python manage.py enqueue_pending_documents --dry-run`, e depois sem `--dry-run`;
    c. smoke em hml (login, upload, validação, `/admin/` com 404,
       `kubectl logs <pod> -c docuparser-core-release`, `XLEN document.received` no Redis
       parando perto de 10000, pods Ready pelas probes, um OCR longo sem restart do pod
       (`kubectl get pods` sem RESTARTS), `kubectl get cronjob,jobs` com o sweep rodando a cada
-      10 min e `kubectl top pods --containers` para recalibrar os resources), depois prod.
+      30 min, upload → job `ocr` → `extraction` → `VALIDATION_PENDING` nos logs do worker,
+      `kubectl delete pod` do worker no meio de um OCR → o job volta e termina e `kubectl top pods --containers` para recalibrar os resources), depois prod.
    A tabela `django_admin_log` ficou órfã: só apagar com migration e com o usuário de acordo.
 
 Notas práticas:

@@ -83,3 +83,12 @@ Ordem: AR-30 → (AR-31 ∥ AR-32) → AR-33 → AR-34 → AR-35; AR-36 no fim. 
 - relates_to [[Revisão de arquitetura 2026-11]]
 - relates_to [[Retry classificado no orquestrador (AR-27)]]
 - relates_to [[Bug conhecido: threads de fundo perdem a conexão quando o Postgres reinicia]]
+
+## AR-35 implementado (2026-11-28, repo k8s sem push; docs em `dev`)
+- [fato] Repo `innovox-kubernetes-deployments`: `chore/docuparser-core-worker` @ 7c579fe, **empilhada em `chore/docuparser-probes-resources`**, com `apps/docuparser/{hml,prod}/docuparser-core/worker-deployment.yaml` e `GUNICORN_WORKERS: "2"` no `env:` do container web. O commit fd62e76 em `chore/docuparser-sweep-cronjob` passou o CronJob para `*/30` com `--older-than-minutes 60`.
+- [decisao] Worker: 1 réplica, `strategy: Recreate`, label `app: docuparser-core-worker` (fora do Service do web), `args: ["worker"]`, `terminationGracePeriodSeconds: 360` (o grace é 330 s), startup 10 s × 18 e liveness 30 s × 3 por exec `sh -c 'test $(( $(date +%s) - $(stat -c %Y /tmp/worker-alive) )) -lt 90'`, sem readiness, resources do web (100m/384Mi, limite de 1Gi). Lease e reaper nos padrões (120/30).
+- [decisao] O backfill `enqueue_pending_documents` roda por `kubectl exec deploy/docuparser-core-worker -- uv run --frozen python manage.py enqueue_pending_documents --dry-run` (depois sem `--dry-run`), após o rollout. Não há Job: na pasta sincronizada pelo ArgoCD ele seria imutável, e o sed da tag quebraria o sync.
+- [decisao] `GUNICORN_WORKERS` fica no `env:` do web e não na `docuparser-config`, que o worker, o CronJob e o release também leem (e três branches mexem nela).
+- [bug] O worker precisa da ConfigMap `docuparser-events-config` (AR-10), porque o `erp_dispatch` publica eventos. Sem ela mergeada antes, o pod fica em `CreateContainerConfigError`.
+- [fato] Merge simulado das 7 branches k8s (debug-off, core-release, events-config, worker-flags-off, probes-resources, sweep-cronjob, core-worker) sem conflito, com 38 documentos YAML válidos e 8 linhas `image: ...docuparser-core:` para trocar no deploy final. Com a tag do AR-34, o web só enfileira: o worker sobe no mesmo sync.
+- relates_to [[AR-05 e AR-70 - probes, resources e CronJob do sweeper]]

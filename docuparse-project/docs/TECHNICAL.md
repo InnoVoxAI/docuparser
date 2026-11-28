@@ -389,9 +389,11 @@ Não mexe em `ERP_INTEGRATION_REQUESTED`: com `SuperlogicaMode.DISABLED` o docum
 nesse status de propósito. O comando é idempotente. No início, loga
 `jobqueue_oldest_queued | minutes=X | count=N`: a idade do job `queued` mais antigo já liberado
 (`run_after` vencido), de todos os tenants (base do alerta do AR-73). No k3s, ele roda num CronJob a
-cada 10 min, em hml e em prod (AR-70; o AR-35 o passa para `*/30` com `--older-than-minutes 60`): `apps/docuparser/{hml,prod}/docuparser-core/cronjob.yaml`
+cada 30 min, em hml e em prod (AR-70; o AR-35 passou de `*/10` com 30 min para `*/30` com 60 min,
+porque o reaper do worker já recupera os jobs sem heartbeat em ~2,5 min):
+`apps/docuparser/{hml,prod}/docuparser-core/cronjob.yaml`
 no repo `innovox-kubernetes-deployments`. O CronJob usa `concurrencyPolicy: Forbid`,
-`backoffLimit: 0`, `activeDeadlineSeconds: 300` e `--older-than-minutes 30`, com a mesma
+`backoffLimit: 0`, `activeDeadlineSeconds: 300` e `--older-than-minutes 60`, com a mesma
 imagem, ConfigMap e Secret do core. Os argumentos são
 `["uv", "run", "--frozen", "python", "manage.py", "sweep_stuck_documents", ...]`, que passam
 pelo `entrypoint.sh` (caso `*`). Um `command: ["python", ...]` não funciona: pula o entrypoint,
@@ -404,7 +406,8 @@ processamento.
 ### Fila durável (`jobqueue`, fase 2 da revisão de arquitetura)
 
 A fila é o único modo de processamento desde o AR-34. Sem um processo `run_worker` rodando, os
-jobs ficam na fila (no compose, o serviço `backend-core-worker`; no k3s, o deployment do AR-35).
+jobs ficam na fila (no compose, o serviço `backend-core-worker`; no k3s, o deployment
+`docuparser-core-worker` do AR-35, ver "Worker da fila no k3s").
 
 Rotas que enfileiram (AR-31):
 
@@ -496,9 +499,49 @@ evento, vale a checagem antiga por `original_filename`.
   `metadata.extraction.state = "running"` (em OCR_COMPLETED/VALIDATION_PENDING) e para
   OCR_COMPLETED sem extração nenhuma. Uma extração que já falhou (`state = "failed"`) não volta
   sozinha. Enfileira sem `force` (a pré-checagem pula o que já está feito), com `triggered_by =
-  "backfill"`. Idempotente; sai com 1 se algum tenant falhar. Roda **à mão (ou num Job do k8s)
-  depois do rollout**, e não no initContainer `release`: durante o rollout, os pods antigos ainda
-  podem estar processando, e o backfill fecharia os runs deles e pagaria o OCR duas vezes.
+  "backfill"`. Idempotente; sai com 1 se algum tenant falhar. Roda **à mão, por `kubectl exec`
+  no pod do worker, depois do rollout** (comando em "Worker da fila no k3s"), e não no
+  initContainer `release` nem num Job: durante o rollout, os pods antigos ainda podem estar
+  processando, e o backfill fecharia os runs deles e pagaria o OCR duas vezes.
+
+### Worker da fila no k3s
+
+Manifesto `apps/docuparser/{hml,prod}/docuparser-core/worker-deployment.yaml`, no repo
+`innovox-kubernetes-deployments` (AR-35).
+
+- Deployment `docuparser-core-worker`, label `app: docuparser-core-worker` (diferente do web, para
+  o Service do web não mandar tráfego para ele). `replicas: 1`, `strategy: Recreate`, mesma imagem
+  do core, `args: ["worker"]`. Sem Service, Ingress nem initContainer: a migration roda no
+  initContainer `release` do web, e o worker espera a tabela se subir antes.
+- `envFrom` igual ao do web: `docuparser-config`, `docuparser-events-config` (o `erp_dispatch`
+  publica eventos) e `docuparser-secrets`. **A ConfigMap de eventos tem de existir antes**: sem
+  ela, o pod fica em `CreateContainerConfigError`.
+- `terminationGracePeriodSeconds: 360`, acima dos 330 s de `DOCUPARSE_WORKER_SHUTDOWN_GRACE`.
+- Startup e liveness por `exec`:
+  `sh -c 'test $(( $(date +%s) - $(stat -c %Y /tmp/worker-alive) )) -lt 90'`. A thread de
+  heartbeat toca o arquivo a cada 15 s enquanto as threads de trabalho vivem. Startup: 10 s × 18
+  (até 3 min); liveness: 30 s × 3. Sem readiness.
+- Lease (120 s), intervalo do reaper (30 s) e grace (330 s) ficam nos padrões do código, sem env.
+- O web tem `GUNICORN_WORKERS: "2"` no `env:` do container (não na ConfigMap compartilhada, que
+  o worker, o CronJob e o release também leem).
+- O `deploy.yaml` do CI troca a tag em `docuparser-core/*.yaml`, então o worker acompanha o web.
+  **Com a imagem que contém o AR-34, o web só enfileira: o worker tem de subir junto.**
+
+**Ordem do rollout da fase 2:** (1) o web sobe com a tag nova, e o initContainer cria
+`jobqueue_processingjob`; (2) o worker sobe; (3) quando os pods antigos tiverem saído, rode o
+backfill, primeiro em simulação:
+
+```bash
+kubectl -n docuparser-hml exec deploy/docuparser-core-worker -- \
+  uv run --frozen python manage.py enqueue_pending_documents --dry-run
+# conferir a saída; depois, sem --dry-run
+kubectl -n docuparser-hml exec deploy/docuparser-core-worker -- \
+  uv run --frozen python manage.py enqueue_pending_documents
+```
+
+Em prod, o namespace é `docuparser`. Rollback: voltar a tag do web e escalar o worker a 0
+(`kubectl scale deploy/docuparser-core-worker --replicas=0`); os jobs ficam no banco, e o sweeper
+marca os documentos presos.
 
 ---
 
@@ -1167,6 +1210,7 @@ Manifestos em `apps/docuparser/{hml,prod}/docuparser-*/deployment.yaml`, no repo
 | com | `GET /health` | `GET /ready` | 50m / 128Mi | 512Mi |
 | ocr | `GET /health` | `GET /ready` | 100m / 256Mi | 1536Mi |
 | langextract | `GET /health` | `GET /ready` | 50m / 128Mi | 512Mi |
+| core worker (fila) | exec `/tmp/worker-alive` < 90 s | — | 100m / 384Mi | 1Gi |
 | CronJob do sweep | — | — | 50m / 256Mi | 512Mi |
 
 - Os endpoints de health são estáticos e não pedem autenticação. No core, `/api/ocr/health`

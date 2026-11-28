@@ -42,6 +42,7 @@ from infrastructure.engines.paddle_engine import PaddleOCREngine
 from infrastructure.engines.tesseract_engine import TesseractEngine
 from infrastructure.engines.trocr_engine import TrOCREngine
 from infrastructure.fallback.fallback_handler import merge_fallback_result
+from infrastructure.pdf_pages import ScannedPdfTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,9 @@ def process_document(
         }
         ocr_result = engine.process(file_bytes, metadata)
         logger.info(f"OCR executado com sucesso pelo engine: {engine_name}")
+    except ScannedPdfTooLargeError:
+        # Limite de páginas (AR-37): o fallback esbarraria no mesmo limite.
+        raise
     except Exception as e:
         logger.error(f"Erro no OCR com engine {engine_name}: {e}")
         # Tentar fallback se disponível. O resultado primário pode não existir
@@ -209,6 +213,10 @@ def process_document(
                 logger.info(
                     f"Fallback por texto escasso bem-sucedido: engine={engine_name}"
                 )
+            except ScannedPdfTooLargeError:
+                # PDF sem texto útil e grande demais para o OCR por imagem (AR-37):
+                # falha clara em vez de devolver o texto escasso do Docling.
+                raise
             except Exception as fallback_e:
                 logger.warning(f"Fallback por texto escasso falhou: {fallback_e}")
 

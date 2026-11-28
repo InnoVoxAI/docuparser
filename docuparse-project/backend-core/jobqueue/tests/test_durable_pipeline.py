@@ -520,6 +520,22 @@ class TestPermanentVersusTransient(_PipelineCase):
         self.clock.advance(3600)
         assert self._drain() == []
 
+    def test_422_scanned_pdf_too_big_fails_on_the_first_attempt(self) -> None:
+        # AR-37: o backend-ocr recusa PDF escaneado acima de OCR_MAX_SCANNED_PAGES
+        # com 422, sem renderizar. Não pode virar poison pill.
+        self.services.scripts["ocr"] = [422]
+
+        assert self._run_once().status == Status.FAILED
+        self.job.refresh_from_db()
+        assert self.job.attempts == 1
+        assert self.job.last_error_type == "PermanentServiceError"
+        assert "HTTP 422" in self.job.last_error_message
+        assert self.services.count("ocr") == 1
+        reloaded = self._reload(self.tenant, self.document.id)
+        assert reloaded.status == DocStatus.OCR_FAILED
+        self.clock.advance(3600)
+        assert self._drain() == []
+
     def test_503_twice_then_200_waits_for_the_backoff(self) -> None:
         self.services.scripts["ocr"] = [503, 503, 200]
         start = self.clock.now

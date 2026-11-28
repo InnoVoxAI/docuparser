@@ -47,7 +47,6 @@ import cv2
 import fitz  # pymupdf
 import numpy as np
 import requests
-from PIL import Image
 
 try:
     from dotenv import load_dotenv
@@ -57,6 +56,7 @@ except ImportError:
     pass
 
 from infrastructure.engines.base_engine import BaseOCREngine
+from infrastructure.pdf_pages import iter_pdf_page_images
 
 logger = logging.getLogger(__name__)
 
@@ -121,23 +121,6 @@ def _extract_text_with_pymupdf(content: bytes) -> str:
     pages = [(page.get_text("text") or "").strip() for page in doc]
     doc.close()
     return "\n\n".join(t for t in pages if t).strip()
-
-
-# ── Image rendering ─────────────────────────────────────────────────────────
-
-
-def _render_pdf_as_images(content: bytes, dpi: int = 300) -> list[Any]:
-    """Render every PDF page to a BGR numpy array."""
-    doc = fitz.open(stream=content, filetype="pdf")
-    zoom = dpi / 72.0
-    matrix = fitz.Matrix(zoom, zoom)
-    images = []
-    for page in doc:
-        pix = page.get_pixmap(matrix=matrix, alpha=False)
-        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-        images.append(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR))
-    doc.close()
-    return images
 
 
 # ── OpenRouter helpers ───────────────────────────────────────────────────────
@@ -546,7 +529,8 @@ class OpenRouterOCREngine(BaseOCREngine):
     def _process_image_pdf(
         self, content: bytes, pdf_class: dict[str, Any], timeout_s: int = 120
     ) -> dict[str, Any]:
-        images = _render_pdf_as_images(content, dpi=300)
+        # Uma página por vez (AR-37); levanta ScannedPdfTooLargeError acima do limite.
+        images = iter_pdf_page_images(content, dpi=300)
         texts: list[str] = []
         page_results: list[dict[str, Any]] = []
         page_errors: list[str] = []

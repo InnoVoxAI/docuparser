@@ -611,9 +611,29 @@ Após receber um documento, o `backend-com` publica um `document.received` via H
 
 | Método | Endpoint | Descrição |
 |---|---|---|
-| `POST` | `/api/v1/documents/process` | Processar documento com OCR |
+| `POST` | `/api/v1/process` | Processar documento com OCR (422 para PDF escaneado acima do limite de páginas) |
 | `GET` | `/api/v1/engines` | Listar engines disponíveis |
 | `GET` | `/health` | Health check |
+
+### PDF escaneado: memória e limite de páginas (AR-37)
+
+O OCR por imagem (openrouter a 300 DPI, tesseract a 160 DPI) renderiza o PDF **uma página
+por vez** (`infrastructure/pdf_pages.py:iter_pdf_page_images`), e cada página é enviada antes
+de a próxima ser gerada. O pico de memória é de uma página (~26 MB de bitmap A4 a 300 DPI, mais
+as cópias), e não cresce com o número de páginas. Antes, todas as páginas iam para uma lista:
+um PDF escaneado de 170 páginas pedia uns 4 GB e o pod morria por OOM (limit de 1536Mi).
+
+Antes de renderizar, o número de páginas é comparado com `OCR_MAX_SCANNED_PAGES` (padrão 30).
+Acima dele, `ScannedPdfTooLargeError` sobe sem fallback (o tesseract esbarraria no mesmo
+limite; o fallback do Docling com texto escasso também falha em vez de devolver o texto pobre),
+e a rota responde **422** com "PDF escaneado com N páginas excede o limite de M páginas". O core
+trata 4xx como permanente: o job `ocr` termina `failed` na tentativa 1 e o documento vai para
+OCR_FAILED com a mensagem em `metadata.processing_error`. PDF com camada de texto (Docling) não
+passa pelo limite.
+
+O limite também protege o prazo: o core espera no máximo 300 s pela resposta do OCR
+(`ocr_client.py`) e o openrouter chama a API uma página por vez, em série. Ajuste o valor pela
+latência por página observada nos logs (`OpenRouter page_N: X chars`).
 
 ---
 
@@ -1138,6 +1158,7 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | URL base da API |
 | `OPENROUTER_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo de visão para OCR |
 | `OPENROUTER_FALLBACK_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo fallback |
+| `OCR_MAX_SCANNED_PAGES` | `30` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 
 ### Admin

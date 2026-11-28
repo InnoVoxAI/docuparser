@@ -22,6 +22,7 @@ import os
 from application.process_document import ENGINE_REGISTRY, process_document
 from domain.engine_resolver import resolver as engine_resolver
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from infrastructure.pdf_pages import ScannedPdfTooLargeError
 from starlette.concurrency import run_in_threadpool
 
 from api.schemas.ocr_schema import (
@@ -89,6 +90,15 @@ async def process_document_endpoint(
 
     except HTTPException:
         raise
+    except ScannedPdfTooLargeError as e:
+        # 422: o core trata 4xx como falha permanente e não repete o job (AR-37).
+        logger.warning(
+            "ocr_scanned_pdf_too_large | filename=%s | pages=%s | max_pages=%s",
+            file.filename,
+            e.page_count,
+            e.max_pages,
+        )
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.error(f"Erro no processamento: {e}")
         raise HTTPException(status_code=500, detail=f"Erro interno: {e!s}")

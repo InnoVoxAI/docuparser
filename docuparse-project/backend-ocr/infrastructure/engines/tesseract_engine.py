@@ -19,13 +19,13 @@ import time
 from typing import Any
 
 import cv2
-import fitz
 import numpy as np
 import pytesseract
 from pytesseract import Output
 from shared.preprocessing import preprocess_image
 
 from infrastructure.engines.base_engine import BaseOCREngine
+from infrastructure.pdf_pages import iter_pdf_page_images
 
 
 class TesseractEngine(BaseOCREngine):
@@ -180,20 +180,6 @@ class TesseractEngine(BaseOCREngine):
         }
         return result
 
-    def _render_pdf_pages(self, pdf_bytes: bytes, dpi: int = 160) -> list[np.ndarray]:
-        document = fitz.open(stream=pdf_bytes, filetype="pdf")
-        zoom = dpi / 72.0
-        matrix = fitz.Matrix(zoom, zoom)
-        pages: list[np.ndarray] = []
-        for page in document:
-            pixmap = page.get_pixmap(matrix=matrix, alpha=False)
-            rgb = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
-                pixmap.height, pixmap.width, 3
-            )
-            pages.append(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-        document.close()
-        return pages
-
     def _process_pdf_page(self, page_image: np.ndarray) -> dict[str, Any]:
         process_start = time.perf_counter()
         gray = self._decode_to_gray(page_image)
@@ -336,7 +322,7 @@ class TesseractEngine(BaseOCREngine):
         if isinstance(content, bytes) and content.startswith(b"%PDF"):
             page_results = [
                 self._process_pdf_page(page_image)
-                for page_image in self._render_pdf_pages(content)
+                for page_image in iter_pdf_page_images(content, dpi=160)
             ]
             raw_text = "\n\n".join(
                 result.get("raw_text", "") for result in page_results

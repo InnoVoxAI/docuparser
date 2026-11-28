@@ -567,6 +567,28 @@ class SchemaSwitchTests(_TenantJobTestCase):
         # Volta ao public depois do job.
         assert connection.schema_name == get_public_schema_name()
 
+    def test_run_job_logs_started_before_finished(self) -> None:
+        # AR-38: até aqui só havia `jobqueue_job_finished`.
+        job = self._enqueue(Step.EXTRACTION, orchestration_run_id=str(uuid.uuid4()))
+        self.worker = Worker(
+            alive_file=None, step_runner=lambda job, tenant: StepResult.success()
+        )
+
+        with self.assertLogs("jobqueue.worker", level="INFO") as logs:
+            self._claim_and_run()
+
+        lines = [
+            r.getMessage() for r in logs.records if "jobqueue_job_" in r.getMessage()
+        ]
+        assert len(lines) == 2
+        started, finished = lines
+        assert started == (
+            f"jobqueue_job_started | job_id={job.id} | step=extraction | "
+            f"document_id={self.document.id} | tenant={self.tenant.schema_name} | "
+            f"attempt=1/{job.max_attempts} | locked_by={self.locked_by}"
+        )
+        assert finished.startswith(f"jobqueue_job_finished | job_id={job.id} |")
+
 
 class RunOwnershipTests(_TenantJobTestCase):
     """AR-36: quem perdeu o lease não fecha o run (o cenário completo, com
@@ -660,6 +682,25 @@ class HeartbeatTests(TestCase):
             worker.heartbeat_tick()
 
             assert not alive.exists()
+
+    def test_alive_file_written_during_drain_even_with_idle_threads_gone(
+        self,
+    ) -> None:
+        # AR-38: no SIGTERM as threads ociosas saem; a liveness segue até o fim do
+        # drain, para o k8s não matar o pod com jobs ainda terminando.
+        with TemporaryDirectory() as tmp:
+            alive = Path(tmp) / "worker-alive"
+            worker = Worker(alive_file=alive)
+            dead = threading.Thread(target=lambda: None)
+            dead.start()
+            dead.join()
+            worker._threads = [dead]
+            worker.stop()
+
+            with self.assertNoLogs("jobqueue.worker", level="ERROR"):
+                worker.heartbeat_tick()
+
+            assert alive.read_text().strip().isdigit()
 
 
 # --- loop: tabela ausente (sem banco) -----------------------------------------

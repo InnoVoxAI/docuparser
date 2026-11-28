@@ -13,7 +13,9 @@ Um processo, quatro tipos de thread:
 - **heartbeat**: a cada 15 s, atualiza `heartbeat_at` dos jobs deste processo e
   grava o arquivo de liveness (`/tmp/worker-alive`) se as threads de trabalho
   estiverem vivas. O banco fora do ar não impede a liveness: reiniciar o pod
-  não o traz de volta.
+  não o traz de volta. Durante a parada (drain) a liveness é gravada sem olhar
+  as threads, que saem ao ficar ociosas (AR-38); o drain tem o prazo do
+  `shutdown_grace`.
 
 O claim usa `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)`
 sobre o índice parcial `jobqueue_claim_idx`, então dois workers nunca pegam o
@@ -378,7 +380,13 @@ class Worker:
     def _write_alive_file(self) -> None:
         if self.alive_file is None:
             return
-        if self._threads and not all(thread.is_alive() for thread in self._threads):
+        # No drain as threads ociosas saem de propósito: checá-las faria a liveness
+        # do k8s matar o pod no meio dos jobs que ainda terminam (AR-38).
+        if (
+            not self.stopping
+            and self._threads
+            and not all(thread.is_alive() for thread in self._threads)
+        ):
             logger.error("jobqueue_worker_thread_dead | liveness não atualizada")
             return
         try:
@@ -440,6 +448,17 @@ class Worker:
         return replace(job_from_row(row), locked_by=locked_by[:255])
 
     def run_job(self, job: ClaimedJob, locked_by: str) -> Outcome:
+        logger.info(
+            "jobqueue_job_started | job_id=%s | step=%s | document_id=%s | tenant=%s | "
+            "attempt=%s/%s | locked_by=%s",
+            job.id,
+            job.step,
+            job.document_id,
+            job.tenant_schema,
+            job.attempts,
+            job.max_attempts,
+            locked_by,
+        )
         with _tracer.start_as_current_span(
             f"jobqueue.{job.step}",
             attributes={

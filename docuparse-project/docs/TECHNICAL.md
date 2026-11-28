@@ -483,7 +483,10 @@ Cerca de 35 s.
     (ERP_FAILED e tentativa FAILED, retentável e com resultado incerto) se o documento ainda
     estiver em ERP_INTEGRATION_REQUESTED;
   - **heartbeat**: a cada 15 s, atualiza `heartbeat_at` dos jobs do processo e grava
-    `/tmp/worker-alive` (liveness) se as threads de trabalho estiverem vivas;
+    `/tmp/worker-alive` (liveness) se as threads de trabalho estiverem vivas. Durante a parada
+    grava sem olhar as threads, que saem ao ficar ociosas (AR-38). Cada job loga
+    `jobqueue_job_started` (job_id, step, document_id, tenant, attempt, locked_by) e
+    `jobqueue_job_finished`;
   - **parada**: SIGTERM/SIGINT param os claims e esperam os jobs em curso até
     `DOCUPARSE_WORKER_SHUTDOWN_GRACE` (padrão 330 s; o OCR tem timeout de 300 s). O que não
     terminou fica `running` e volta pelo reaper. Um segundo sinal, mais de 2 s depois do
@@ -536,7 +539,8 @@ Manifesto `apps/docuparser/{hml,prod}/docuparser-core/worker-deployment.yaml`, n
 - `terminationGracePeriodSeconds: 360`, acima dos 330 s de `DOCUPARSE_WORKER_SHUTDOWN_GRACE`.
 - Startup e liveness por `exec`:
   `sh -c 'test $(( $(date +%s) - $(stat -c %Y /tmp/worker-alive) )) -lt 90'`. A thread de
-  heartbeat toca o arquivo a cada 15 s enquanto as threads de trabalho vivem. Startup: 10 s × 18
+  heartbeat toca o arquivo a cada 15 s enquanto as threads de trabalho vivem, e também durante
+  todo o drain do SIGTERM (AR-38; antes um drain acima de 90 s podia ser cortado). Startup: 10 s × 18
   (até 3 min); liveness: 30 s × 3. Sem readiness.
 - Lease (120 s), intervalo do reaper (30 s) e grace (330 s) ficam nos padrões do código, sem env.
 - O web tem `GUNICORN_WORKERS: "2"` no `env:` do container (não na ConfigMap compartilhada, que

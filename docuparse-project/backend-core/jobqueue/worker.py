@@ -38,7 +38,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -85,6 +85,9 @@ class ClaimedJob:
     orchestration_run_id: str
     triggered_by: str
     payload: dict[str, Any] = field(default_factory=dict)
+    # Quem fez o claim. O fechamento do run confere se o job ainda é dele
+    # (`dispatch._OwnedRunWriter`, AR-36). Vazio fora do claim do worker.
+    locked_by: str = ""
 
 
 @dataclass(frozen=True)
@@ -434,7 +437,7 @@ class Worker:
             row = cursor.fetchone()
         if row is None:
             return None
-        return job_from_row(row)
+        return replace(job_from_row(row), locked_by=locked_by[:255])
 
     def run_job(self, job: ClaimedJob, locked_by: str) -> Outcome:
         with _tracer.start_as_current_span(

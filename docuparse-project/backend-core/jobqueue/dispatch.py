@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from docuparse_orchestrator._run_context import current_attempt_override
 from docuparse_orchestrator.context import orchestration_run
+from docuparse_orchestrator.persistence import default_django_run_writer
 
 from jobqueue.models import ProcessingJob
 from jobqueue.services import FORCE_KEY, RUN_NAME_KEY
@@ -105,8 +106,59 @@ def run_step(job: ClaimedJob, tenant: Any) -> StepResult:
     raise ValueError(f"Etapa desconhecida: {job.step!r}")
 
 
+class _OwnedRunWriter:
+    """Fecha o run só se o job ainda for deste worker (AR-36).
+
+    Um worker que perdeu o lease (o reaper devolveu o job e outro worker o
+    concluiu) ainda termina o `@task` e fecharia o run, regravando um
+    COMPLETED como FAILED. A guarda `locked_by` do `_finalize` protege o job e
+    o documento, mas não o run. Aqui a checagem e o update ficam na mesma
+    transação, com `FOR SHARE` na linha do job: o reaper (`SKIP LOCKED`) e o
+    claim esperam ou pulam até o commit.
+    """
+
+    def __init__(self, job: ClaimedJob) -> None:
+        self._job = job
+
+    def resume(self, run_id: str, name: str, **kwargs: Any) -> None:
+        default_django_run_writer.resume(run_id, name, **kwargs)
+
+    def start(self, run_id: str, name: str, **kwargs: Any) -> None:
+        default_django_run_writer.start(run_id, name, **kwargs)
+
+    def finish(self, run_id: str, *, status: str) -> None:
+        from django.db import connection, transaction
+        from django_tenants.utils import get_public_schema_name
+
+        table = f'"{get_public_schema_name()}"."{ProcessingJob._meta.db_table}"'
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT 1 FROM {table}
+                     WHERE id = %s AND status = 'running' AND locked_by = %s
+                     FOR SHARE
+                    """,
+                    [self._job.id, self._job.locked_by],
+                )
+                owned = cursor.fetchone() is not None
+            if not owned:
+                logger.warning(
+                    "jobqueue_run_close_skipped_lock_lost | job_id=%s | run_id=%s "
+                    "| locked_by=%s | status=%s",
+                    self._job.id,
+                    run_id,
+                    self._job.locked_by,
+                    status,
+                )
+                return
+            default_django_run_writer.finish(run_id, status=status)
+
+
 def _run_task(job: ClaimedJob, task_fn: Any, *args: Any, **kwargs: Any) -> StepResult:
     attempt_token = current_attempt_override.set(job.attempts)
+    # Sem `locked_by` (chamada fora do claim do worker), fecha como antes.
+    writer = _OwnedRunWriter(job) if job.locked_by else default_django_run_writer
     try:
         with orchestration_run(
             run_name_for(job),
@@ -114,6 +166,7 @@ def _run_task(job: ClaimedJob, task_fn: Any, *args: Any, **kwargs: Any) -> StepR
             resume=True,
             document_id=str(job.document_id),
             triggered_by=job.triggered_by or None,
+            writer=writer,
         ):
             result = task_fn(*args, **kwargs)
     finally:

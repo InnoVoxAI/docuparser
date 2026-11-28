@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, transaction
 from docuparse_events import extract_trace_link
 from docuparse_observability import log_event
 from events import (
@@ -297,18 +297,23 @@ def _record_event_once(event: object) -> tuple[DocumentEvent, bool]:
     if existing:
         return existing, False
 
-    return (
-        DocumentEvent.objects.create(
-            event_id=event.event_id,
-            document_id=event.document_id
-            if Document.objects.filter(id=event.document_id).exists()
-            else None,
-            event_type=event.event_type,
-            event_version=event.event_version,
-            correlation_id=event.correlation_id,
-            source=event.source,
-            occurred_at=event.occurred_at,
-            payload=event.model_dump(mode="json"),
-        ),
-        True,
-    )
+    try:
+        # Savepoint: um envio concorrente do mesmo evento espera no índice
+        # único até o primeiro commitar e cai aqui (AR-36). Sem o savepoint, o
+        # IntegrityError abortaria a transação de quem chama (500 na view).
+        with transaction.atomic():
+            created = DocumentEvent.objects.create(
+                event_id=event.event_id,
+                document_id=event.document_id
+                if Document.objects.filter(id=event.document_id).exists()
+                else None,
+                event_type=event.event_type,
+                event_version=event.event_version,
+                correlation_id=event.correlation_id,
+                source=event.source,
+                occurred_at=event.occurred_at,
+                payload=event.model_dump(mode="json"),
+            )
+    except IntegrityError:
+        return DocumentEvent.objects.get(event_id=event.event_id), False
+    return created, True

@@ -33,7 +33,7 @@ from orchestrator.models import OrchestrationRun, TaskExecution
 from tenants.models import Tenant
 
 from jobqueue.backoff import BASE_DELAYS_SECONDS, backoff_seconds
-from jobqueue.dispatch import StepResult
+from jobqueue.dispatch import StepResult, _OwnedRunWriter
 from jobqueue.models import ProcessingJob
 from jobqueue.services import enqueue
 from jobqueue.worker import ClaimedJob, Worker, decide
@@ -566,6 +566,57 @@ class SchemaSwitchTests(_TenantJobTestCase):
         }
         # Volta ao public depois do job.
         assert connection.schema_name == get_public_schema_name()
+
+
+class RunOwnershipTests(_TenantJobTestCase):
+    """AR-36: quem perdeu o lease não fecha o run (o cenário completo, com
+    reaper e dois workers, está em `test_durable_pipeline.py`)."""
+
+    def _claimed_with_run(self, status=OrchestrationRun.Status.COMPLETED):
+        self._enqueue()
+        job = self.worker.claim_next(self.locked_by)
+        assert job is not None
+        self._in_tenant(
+            lambda: OrchestrationRun.objects.create(
+                run_id=job.orchestration_run_id,
+                name="document_processing",
+                status=status,
+                document_id=job.document_id,
+                started_at=timezone.now(),
+            )
+        )
+        return job
+
+    def _run_status(self, job: ClaimedJob) -> str:
+        return self._in_tenant(
+            lambda: OrchestrationRun.objects.get(run_id=job.orchestration_run_id).status
+        )
+
+    def test_claim_carries_the_lock_owner(self) -> None:
+        job = self._claimed_with_run()
+        assert job.locked_by == self.locked_by
+
+    def test_owner_closes_the_run(self) -> None:
+        job = self._claimed_with_run(status=OrchestrationRun.Status.RUNNING)
+        self._in_tenant(
+            lambda: _OwnedRunWriter(job).finish(
+                job.orchestration_run_id, status="FAILED"
+            )
+        )
+        assert self._run_status(job) == OrchestrationRun.Status.FAILED
+
+    def test_a_worker_that_lost_the_lock_leaves_the_run_alone(self) -> None:
+        job = self._claimed_with_run()
+        # O reaper devolveu o job, e outro worker o pegou e o concluiu.
+        ProcessingJob.objects.filter(id=job.id).update(
+            status=Status.DONE, locked_by="other-host:2:jobqueue-worker-1"
+        )
+        self._in_tenant(
+            lambda: _OwnedRunWriter(job).finish(
+                job.orchestration_run_id, status="FAILED"
+            )
+        )
+        assert self._run_status(job) == OrchestrationRun.Status.COMPLETED
 
 
 class HeartbeatTests(TestCase):

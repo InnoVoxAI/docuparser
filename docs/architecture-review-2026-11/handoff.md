@@ -53,7 +53,7 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 20ª sessão)
+## Próxima sessão (estado em 2026-11-28, 21ª sessão)
 
 **Ritmo pedido pelo usuário:** uma AR-* por sessão, não uma fase inteira.
 
@@ -62,7 +62,23 @@ AR-20, AR-21 (#77), AR-23 (#76), AR-24, AR-25, AR-26 (código do sweeper, #78), 
 `chore/docuparser-worker-flags-off` @ ac61b87, sem push), AR-12 (#82), AR-13 (#83), AR-14 (#84), AR-30 (#86),
 AR-32 (#87), AR-05 (código, #88), AR-70 (sed da tag no CI, #89), AR-31 (commit direto em `dev`,
 17ª sessão), AR-33 (commit direto em `dev`, 18ª sessão), AR-34 (commit direto em `dev`, 19ª sessão)
-e AR-35 (repo k8s sem push; docs em `dev`, 20ª sessão). **A fase 1 está encerrada.**
+AR-35 (repo k8s sem push; docs em `dev`, 20ª sessão) e AR-36 (commit direto em `dev`, 21ª sessão). **As fases 1 e 2 estão encerradas no código; falta o deploy final.**
+
+**AR-36 feito (21ª sessão)**, commitado direto em `dev`. Desenho aprovado com as recomendações
+(worker A zumbi + worker B `Worker` real com lease de 1 s; ERP em SANDBOX contando o POST; cenário 6
+incluído). `jobqueue/tests/test_durable_pipeline.py`: 9 testes, ~35 s, Postgres e tenants reais, só as
+fronteiras falsas (`requests.request`, sessões do Superlógica, storage local). Detalhes em "Como ficou"
+no AR-36 do tasks.md e em `docs/TECHNICAL.md`, "Fila durável". **Os testes acharam dois bugs,
+corrigidos com o aval do usuário:**
+- O worker que perdeu o lease, ao terminar o `@task`, regravava o run COMPLETED de outro worker
+  como FAILED. Agora `ClaimedJob.locked_by` vem do claim, e `dispatch._OwnedRunWriter` só fecha o
+  run se o job ainda for dele (`FOR SHARE`). Log: `jobqueue_run_close_skipped_lock_lost`.
+- O mesmo evento document-received em paralelo dava 500 (`IntegrityError` no `event_id`):
+  `_record_event_once` agora grava num savepoint e relê o evento ao perder a corrida (201 nos dois).
+- Suítes: jobqueue + documents 403 passed; orchestrator + erp_export 98 passed. Nenhuma migration.
+- Armadilhas para testes futuros: o `SchemaConfig` é global (use `get_or_create` ao semear dois
+  tenants); o heartbeat de um `Worker` renova os jobs cujo `locked_by` começa com `hostname:pid`,
+  então um "worker morto" simulado no mesmo processo precisa de `locked_by` de outro host.
 
 **AR-35 feito (20ª sessão).** Desenho aprovado com as quatro recomendações. Detalhes em "Como ficou"
 no AR-35 do tasks.md e em `docs/TECHNICAL.md`, "Worker da fila no k3s".
@@ -281,11 +297,9 @@ agente faz o commit na branch, a partir de `dev`, e o usuário abre o PR. Ao fim
 entregar um prompt pronto para a próxima tarefa.
 
 Por onde continuar, em ordem:
-1. **AR-36** (testes de ponta a ponta da fila, `jobqueue/tests/test_durable_pipeline.py`), conforme o
-   tasks.md. AR-30 a AR-35 já estão feitos. O deploy da fase 2 segue a ordem do AR-35.
-2. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
+1. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
    acabaram:
-   a. gerar a tag a partir de `dev` (já com o AR-05, #88, o AR-70, #89, e a fila do AR-30 a AR-34). Desde o AR-21, o push em main/staging só faz o build
+   a. gerar a tag a partir de `dev` (já com o AR-05, #88, o AR-70, #89, a fila do AR-30 a AR-34 e as correções do AR-36). Desde o AR-21, o push em main/staging só faz o build
       se o Backend CI passar. Em emergência, use `workflow_dispatch` com `skip_tests`;
    b. com essa tag em hml, mergear `chore/docuparser-core-release` (AR-04: initContainer
       `args: ["release"]`, que quebra na 0.0.15 por falta de ENTRYPOINT),

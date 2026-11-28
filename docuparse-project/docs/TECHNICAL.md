@@ -430,6 +430,20 @@ Um `pg_advisory_xact_lock(hashtext(schema || ':' || sha256))` serializa envios c
 commit da transação externa. Não há índice único (prod pode já ter duplicados). Sem `sha256` no
 evento, vale a checagem antiga por `original_filename`.
 
+**Evento repetido em paralelo** (AR-36): o mesmo `event_id` enviado duas vezes ao mesmo tempo
+(o backend-com reenvia em timeout) devolve 201 com o mesmo documento nos dois, e um job só. O
+`_record_event_once` grava o `DocumentEvent` num savepoint; quem perde a corrida no índice
+único relê o evento já commitado em vez de abortar a transação (antes: 500 com
+`IntegrityError`).
+
+**Testes de ponta a ponta** (AR-36): `jobqueue/tests/test_durable_pipeline.py`, com Postgres e
+tenants reais, o código real do OCR, da extração e do conector do ERP, e só as fronteiras falsas
+(`requests.request` para backend-ocr e langextract, sessões do Superlógica, storage local).
+Cobrem: worker morto no meio do OCR e retomado pelo reaper de outro worker; evento duplo e
+arquivo duplicado; 400 contra 503 com relógio congelado; `erp_dispatch` sem reenvio;
+isolamento entre dois tenants com o mesmo UUID de documento; retry manual depois de `failed`.
+Cerca de 35 s.
+
 - Tabela `public.jobqueue_processingjob` (`ProcessingJob`): um job por `(tenant_schema,
   document_id, step)` ativo, com `step` em `ocr` · `extraction` · `erp_dispatch` e `status` em
   `queued` · `running` · `done` · `failed` · `cancelled`.
@@ -488,7 +502,10 @@ evento, vale a checagem antiga por `original_filename`.
     heartbeat roda numa thread separada: um OCR de 300 s continua batendo a cada 15 s. Se o
     banco ficar fora por mais que o lease, um job vivo pode voltar à fila e a chamada paga
     rodar de novo; a gravação final do worker antigo é descartada pela guarda `locked_by`
-    (`jobqueue_job_lock_lost`), mas o documento pode já ter sido gravado pelo `@task`;
+    (`jobqueue_job_lock_lost`), mas o documento pode já ter sido gravado pelo `@task`. O
+    fechamento do run tem a mesma guarda (AR-36, `dispatch._OwnedRunWriter`): o worker que
+    perdeu o lease não regrava o run de outro worker (um COMPLETED não vira FAILED) e loga
+    `jobqueue_run_close_skipped_lock_lost`;
   - **tabela ausente** (worker subindo antes da migration): loga e tenta de novo a cada 10 s.
 - O `@task` continua sem levantar exceção. O worker lê `TaskResult.error.retryable`, que é
   `True` quando a exceção é de um tipo em `retry_on`.

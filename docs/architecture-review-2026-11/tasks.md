@@ -566,6 +566,22 @@ comportamento.
      zerado), e o retry duplicado responde 409.
 - **Aceite:** a suíte roda no CI do backend (AR-20) em menos de 2 min.
 - **Depende de:** AR-31 a AR-34.
+- **Como ficou (2026-11-28, commit em `dev`):** decisões do usuário, todas as recomendações:
+  (1) worker A "zumbi" (um `run_job` numa thread, sem heartbeat, com `locked_by` de outro host
+  e preso na chamada externa) e worker B como `Worker` real numa thread, com lease de 1 s e
+  reaper de 0,2 s; (2) ERP em SANDBOX com o conector real e só o POST da sessão falsa contado;
+  (3) o cenário 6 entra. Mock em `requests.request` (o ponto único de `request_json`), então a
+  classificação real 400/503 entra no teste. O relógio congelado é um `timezone.now` falso, sem
+  freezegun nem time-machine. Os 9 testes rodam em ~35 s. **Os testes acharam dois bugs,
+  corrigidos neste AR com o aval do usuário:** (a) o worker que perdeu o lease, ao terminar o
+  `@task`, fechava o `OrchestrationRun` e regravava o COMPLETED do outro worker como FAILED (a
+  guarda `locked_by` do `_finalize` só protegia job e documento). Agora `ClaimedJob.locked_by`
+  vem do claim, e `dispatch._OwnedRunWriter` só fecha o run se o job ainda está `running` com
+  esse `locked_by`, com `FOR SHARE` na mesma transação. (b) O mesmo evento document-received
+  em paralelo dava `IntegrityError` (500) no segundo envio: `_record_event_once` fazia
+  check-then-insert. O create foi para um savepoint; quem perde a corrida relê o evento e recebe
+  201 com o mesmo documento. Testes unitários novos: `RunOwnershipTests` em `test_worker.py`
+  (3) e a corrida simulada em `test_duplicate_sha256.py`. Ver "Fila durável" no TECHNICAL.md.
 
 ### AR-40 · Redis: remover do compose e do k8s
 - Só se D-04 = a: junto com o `docuparse_events`. Bloqueada até D-04.

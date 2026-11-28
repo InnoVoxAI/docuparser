@@ -92,3 +92,11 @@ Ordem: AR-30 → (AR-31 ∥ AR-32) → AR-33 → AR-34 → AR-35; AR-36 no fim. 
 - [bug] O worker precisa da ConfigMap `docuparser-events-config` (AR-10), porque o `erp_dispatch` publica eventos. Sem ela mergeada antes, o pod fica em `CreateContainerConfigError`.
 - [fato] Merge simulado das 7 branches k8s (debug-off, core-release, events-config, worker-flags-off, probes-resources, sweep-cronjob, core-worker) sem conflito, com 38 documentos YAML válidos e 8 linhas `image: ...docuparser-core:` para trocar no deploy final. Com a tag do AR-34, o web só enfileira: o worker sobe no mesmo sync.
 - relates_to [[AR-05 e AR-70 - probes, resources e CronJob do sweeper]]
+
+## AR-36 implementado (2026-11-28, commit direto em `dev`)
+- [fato] `jobqueue/tests/test_durable_pipeline.py`: 9 testes, ~35 s, `TransactionTestCase` com tenants reais. Mock só nas fronteiras: `requests.request` (ponto único de `service_errors.request_json`) para backend-ocr e langextract, sessões falsas do Superlógica (SANDBOX, conector real) e storage local em tmpdir. Cenários: restart com reaper, evento duplo e arquivo duplicado, 400 vs 503 com relógio congelado (`timezone.now` falso, sem freezegun), `erp_dispatch` sem reenvio, isolamento com o mesmo UUID em dois tenants, retry manual depois de `failed`.
+- [decisao] Worker "morto" = `run_job` numa thread, sem heartbeat, com `locked_by` de outro host e preso na chamada externa; worker B = `Worker` real com `lease_seconds=1`, `reaper_interval=0.2` e rng zero.
+- [bug] Corrigido: o worker que perdeu o lease regravava o `OrchestrationRun` COMPLETED do outro worker como FAILED. `ClaimedJob.locked_by` (preenchido no claim) + `dispatch._OwnedRunWriter` (fecha o run só se o job segue `running` com esse `locked_by`, `FOR SHARE`). Log `jobqueue_run_close_skipped_lock_lost`.
+- [bug] Corrigido: o mesmo evento document-received em paralelo dava 500 (`IntegrityError` em `DocumentEvent.event_id`). `_record_event_once` grava num savepoint e relê ao perder a corrida.
+- [fato] Armadilhas: `SchemaConfig` é global (semear com `get_or_create`); o heartbeat do `Worker` renova jobs com `locked_by` que começa com `hostname:pid`.
+- [fato] Suítes: jobqueue + documents 403 passed; orchestrator + erp_export 98 passed. Fase 2 completa no código; falta o deploy final em hml.

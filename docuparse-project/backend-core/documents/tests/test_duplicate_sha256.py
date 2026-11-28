@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime, timezone
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -19,7 +20,7 @@ from django.db import connection, transaction
 from django.test import TestCase, TransactionTestCase
 from tenants.models import Tenant
 
-from documents.models import Document
+from documents.models import Document, DocumentEvent
 from documents.services.event_consumers import (
     DuplicateDocumentError,
     consume_document_received,
@@ -100,6 +101,20 @@ class DuplicateRulesTests(TestCase):
         first = consume_document_received(payload)
         again = consume_document_received(payload)
         assert first.id == again.id
+
+    def test_repeated_event_that_loses_the_insert_race_is_idempotent(self) -> None:
+        # AR-36: o segundo envio não viu o evento na busca (o primeiro ainda não
+        # tinha commitado) e bate no índice único. Ele relê o evento e devolve
+        # o mesmo documento, sem abortar a transação de quem chama.
+        payload = _payload(self.slug, filename="nota.pdf", sha256=SHA_A)
+        first = consume_document_received(payload)
+        missed = mock.Mock()
+        missed.first.return_value = None
+        with mock.patch.object(DocumentEvent.objects, "filter", return_value=missed):
+            again = consume_document_received(payload)
+        assert again.id == first.id
+        assert DocumentEvent.objects.filter(event_id=payload["event_id"]).count() == 1
+        assert Document.objects.count() == 1
 
 
 class ConcurrentDuplicateTests(TransactionTestCase):

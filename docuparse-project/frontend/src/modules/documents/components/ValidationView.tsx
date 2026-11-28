@@ -118,9 +118,7 @@ export function ValidationView({
             fillHeight={fillHeight}
         />
     )
-    const documentPreview = (
-        <ValidationDocumentPreview selectedDocument={selectedDocument} fillHeight={fillHeight} />
-    )
+    const documentPreview = <ValidationDocumentPreview selectedDocument={selectedDocument} fillHeight={fillHeight} />
 
     if (stacked) {
         return (

@@ -36,15 +36,7 @@ describe('Telas / navegação (smoke)', () => {
         // A sidebar (com todos os NAV_ITEMS) só aparece nas rotas com layout
         // completo — as telas de processos (`/`, `/stats`) rodam sem ela.
         renderApp('/dashboard')
-        for (const label of [
-            'Upload',
-            'Inbox',
-            'Dashboard',
-            'Validação',
-            'Configurações',
-            'Usuários',
-            'Roles',
-        ]) {
+        for (const label of ['Upload', 'Inbox', 'Dashboard', 'Validação', 'Configurações', 'Usuários', 'Roles']) {
             expect((await screen.findAllByText(label)).length).toBeGreaterThan(0)
         }
     })

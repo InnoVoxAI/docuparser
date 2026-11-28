@@ -33,9 +33,7 @@ export function DocumentMetadataPanel({ document }: { document: Document }) {
                 {attachments.length > 0 ? (
                     <div className="col-span-full">
                         <div className="mb-1 flex min-h-8 items-end">
-                            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                                Anexos
-                            </span>
+                            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Anexos</span>
                         </div>
                         <div className="space-y-0.5">
                             {attachments.map((a: unknown, i: number) => (

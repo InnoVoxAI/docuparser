@@ -87,11 +87,7 @@ export function ValidationDrawer({
                         </button>
                     </div>
                 </header>
-                <div
-                    className={
-                        expanded ? 'mx-auto min-h-0 w-[80%] flex-1 overflow-hidden p-4' : 'p-4'
-                    }
-                >
+                <div className={expanded ? 'mx-auto min-h-0 w-[80%] flex-1 overflow-hidden p-4' : 'p-4'}>
                     {ready ? (
                         <ValidationView
                             schemas={schemas}

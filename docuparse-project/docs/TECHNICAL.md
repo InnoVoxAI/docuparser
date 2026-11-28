@@ -46,8 +46,8 @@ O DocuParse é um sistema de processamento de documentos baseado em microsservi�
    backend-com (captura)
          | HTTP POST: document.received
          v
-   backend-core (registra documento)
-         | thread interna
+   backend-core (registra documento e enfileira o job `ocr`)
+         | fila durável (Postgres) → backend-core-worker
          v
    backend-ocr (OCR — extração de texto)
          | auto_extract_after_ocr()
@@ -285,7 +285,6 @@ O backend-core é organizado em dois apps Django:
 | `GET` | `/api/ocr/documents/<uuid>` | Detalhe do documento |
 | `DELETE` | `/api/ocr/documents/<uuid>/delete` | Excluir documento |
 | `GET` | `/api/ocr/documents/<uuid>/file` | Download do arquivo original |
-| `POST` | `/api/ocr/documents/<uuid>/process-ocr` | Disparar OCR manualmente |
 | `POST` | `/api/ocr/documents/<uuid>/reprocess-ocr` | Reprocessar OCR |
 | `POST` | `/api/ocr/documents/<uuid>/langextract` | Disparar extração manualmente |
 | `POST` | `/api/ocr/documents/<uuid>/validate` | Validar / aprovar / rejeitar |
@@ -347,29 +346,35 @@ python manage.py seed_admin           # Criar usuário admin
 python manage.py erp_live_writes --tenant <slug> --enable --confirm <slug>  # Habilitar o envio real ao Superlógica (por tenant)
 python manage.py import_legacy_sqlite # Importar dados legados
 python manage.py sweep_stuck_documents [--older-than-minutes 30] [--tenant <slug>] [--dry-run]
-                                      # Marca como falhos documentos e extrações parados no processamento
+                                      # Marca como falhos documentos e extrações parados fora da fila
 python manage.py run_worker [--concurrency 2] [--poll-interval 2] [--steps ocr,extraction,erp_dispatch]
-                                      # Worker da fila durável (fase 2; ver "Fila durável" abaixo)
+                                      # Worker da fila durável (ver "Fila durável" abaixo)
+python manage.py enqueue_pending_documents [--tenant <slug>] [--dry-run] [--run-older-than-minutes 10]
+                                      # Enfileira o que ficou fora da fila (rodar depois do rollout)
 ```
 
 ### Processamento em segundo plano e conexão com o banco
 
-O upload dispara o OCR e a extração num pool de threads dentro do próprio processo
-(`documents/services/processing_queue.py`, `DOCUPARSE_PROCESSING_WORKERS`, default 2).
-Regras para qualquer thread de fundo que usa o ORM:
+Desde o AR-34, todo o processamento (OCR, extração e envio ao ERP) roda na fila durável,
+num processo separado (`entrypoint.sh worker`, ver "Fila durável" abaixo). O processo web não
+guarda estado e roda com `GUNICORN_WORKERS` processos (padrão 2). O pool em memória
+(`processing_queue.py`) e a flag `DOCUPARSE_PROCESSING_MODE` saíram, e também o endpoint
+`process-ocr`, que não tinha chamador. O langextract manual (`POST …/langextract`) continua
+síncrono, porque o usuário espera o resultado na tela.
 
-- Rodar a tarefa dentro de `_with_fresh_connection`, ou chamar `close_old_connections()`
-  no início e `connection.close()` no fim. O Django só renova conexões no ciclo HTTP;
-  sem isso, depois de um restart do Postgres toda tarefa falha com a conexão morta.
-- Capturar as exceções com `logger.exception`. O `Future` do executor não é lido por
-  ninguém, e uma exceção que fica nele não aparece no log.
-- Se o processamento falhar, um documento em `RECEIVED` vai para `OCR_FAILED`, com o
-  motivo em `metadata.processing_error`, e pode ser reprocessado.
+Regras para qualquer thread de fundo que usa o ORM (o worker as segue):
 
-**Varredura de documentos parados.** Se o pod morrer no meio do processamento, o documento
-fica em `RECEIVED` (ou, se morreu na extração, com `metadata.extraction.state="running"`) e o
-run do orquestrador fica `RUNNING`. Um run `RUNNING` faz o retry manual do dashboard recusar a
-operação. O comando `sweep_stuck_documents` corrige os três casos, num só limite de tempo:
+- Chamar `close_old_connections()` antes de cada unidade de trabalho e `connection.close()`
+  no fim da thread. O Django só renova conexões no ciclo HTTP; sem isso, depois de um restart
+  do Postgres toda tarefa falha com a conexão morta.
+- Capturar as exceções com `logger.exception`.
+
+**Varredura de documentos parados.** Um job com o worker morto é recuperado pelo reaper da fila
+(ver "Fila durável"). O sweeper é a defesa para o que ficou **fora** da fila: um documento em
+`RECEIVED` sem job, uma extração parada em `running` sem job ou um run do orquestrador `RUNNING`
+que nenhum job ativo referencia. Documentos com job ativo (`queued`, inclusive esperando o
+backoff, ou `running`) e runs de um job ativo são ignorados. O comando `sweep_stuck_documents`
+corrige os três casos, num só limite de tempo:
 
 - fecha como `FAILED` os runs `RUNNING` de qualquer etapa (`document_processing`,
   `retry_ocr`, `retry_extraction`, `document_validation`) iniciados antes do limite;
@@ -381,8 +386,10 @@ operação. O comando `sweep_stuck_documents` corrige os três casos, num só li
   dashboard fica liberado.
 
 Não mexe em `ERP_INTEGRATION_REQUESTED`: com `SuperlogicaMode.DISABLED` o documento fica
-nesse status de propósito. O comando é idempotente. No k3s, ele roda num CronJob a
-cada 10 min, em hml e em prod (AR-70): `apps/docuparser/{hml,prod}/docuparser-core/cronjob.yaml`
+nesse status de propósito. O comando é idempotente. No início, loga
+`jobqueue_oldest_queued | minutes=X | count=N`: a idade do job `queued` mais antigo já liberado
+(`run_after` vencido), de todos os tenants (base do alerta do AR-73). No k3s, ele roda num CronJob a
+cada 10 min, em hml e em prod (AR-70; o AR-35 o passa para `*/30` com `--older-than-minutes 60`): `apps/docuparser/{hml,prod}/docuparser-core/cronjob.yaml`
 no repo `innovox-kubernetes-deployments`. O CronJob usa `concurrencyPolicy: Forbid`,
 `backoffLimit: 0`, `activeDeadlineSeconds: 300` e `--older-than-minutes 30`, com a mesma
 imagem, ConfigMap e Secret do core. Os argumentos são
@@ -392,31 +399,28 @@ e o `python` do sistema não enxerga o `.venv` do uv. O `deploy.yaml` do CI troc
 em todos os YAMLs da pasta do serviço, então a do CronJob acompanha a do deployment.
 
 O limite precisa ser maior que o tempo normal de um documento na fila mais o tempo de
-processamento. Se houver muitos uploads de uma vez e só 2 workers, aumente o limite.
+processamento.
 
 ### Fila durável (`jobqueue`, fase 2 da revisão de arquitetura)
 
-Em construção, por trás de `DOCUPARSE_PROCESSING_MODE` (`thread` | `queue`, padrão `thread`,
-lida em `core/settings.py` via `core/env.py:env_choice`; um valor inválido derruba a subida com
-`ImproperlyConfigured`). Em `thread`, tudo segue com o pool descrito acima. Até o AR-34,
-**hml e prod ficam em `thread`**; em `queue` é preciso um processo `run_worker` rodando, senão
-os jobs ficam na fila.
+A fila é o único modo de processamento desde o AR-34. Sem um processo `run_worker` rodando, os
+jobs ficam na fila (no compose, o serviço `backend-core-worker`; no k3s, o deployment do AR-35).
 
-Rotas em `queue` (AR-31):
+Rotas que enfileiram (AR-31):
 
-| Rota | `thread` | `queue` |
-|---|---|---|
-| `POST …/events/document-received` | consome o evento e chama `submit_document_processing` | consome o evento e enfileira `ocr` no **mesmo** `atomic` (rollback não deixa nem documento nem job; evento repetido não duplica o job). Continua 201 |
-| aprovação / confirmação / reenvio ao ERP (`publish_erp_integration_requested`) | `transition_to` + `submit_erp_dispatch` | `transition_to` + `enqueue(step="erp_dispatch", payload=evento)` na mesma transação. Com `SuperlogicaMode.DISABLED`, não enfileira (de propósito) |
-| `POST …/documents/<id>/retry/<step>` | síncrono, 200 `{status, error}`; 409 se houver run `RUNNING` | **202** `{job_id, status, step, document_id}`, job com `payload.run_name = retry_<step>` e `payload.force = true` (AR-33); **409** `{detail, job_id}` se o documento já tiver job ativo de `ocr` ou `extraction` |
-| `POST …/documents/<id>/reprocess-ocr` | síncrono, 200 com o detalhe | `REJECTED → RECEIVED` + job `ocr` com `payload.force = true` (refaz o OCR e a extração mesmo com o resultado já gravado): **202**; **409** `{detail, job_id}` com job ativo, e a transição é desfeita |
-| OCR manual (`process-ocr`) e langextract manual | síncronos | síncronos (não mudam) |
+| Rota | Comportamento |
+|---|---|
+| `POST …/events/document-received` | consome o evento e enfileira `ocr` no **mesmo** `atomic` (rollback não deixa nem documento nem job; evento repetido não duplica o job). 201 |
+| aprovação / confirmação / reenvio ao ERP (`publish_erp_integration_requested`) | `transition_to` + `enqueue(step="erp_dispatch", payload=evento)` na mesma transação. Com `SuperlogicaMode.DISABLED`, não enfileira (de propósito) |
+| `POST …/documents/<id>/retry/<step>` | **202** `{job_id, status, step, document_id}`, job com `payload.run_name = retry_<step>` e `payload.force = true` (AR-33); **409** `{detail, job_id}` se o documento já tiver job ativo de `ocr` ou `extraction` |
+| `POST …/documents/<id>/reprocess-ocr` | `REJECTED → RECEIVED` + job `ocr` com `payload.force = true` (refaz o OCR e a extração mesmo com o resultado já gravado): **202**; **409** `{detail, job_id}` com job ativo, e a transição é desfeita |
+| langextract manual | síncrono (não passa pela fila) |
 
 O frontend não depende do corpo dessas respostas: o reprocess (`useDocumentMutations.ts`) ignora
-o corpo e recarrega a lista, e o retry de etapa não tem chamador no front. Em `queue`, o texto
+o corpo e recarrega a lista, e o retry de etapa não tem chamador no front. O texto
 novo do reprocess só aparece num refresh seguinte (não há polling).
 
-**Duplicado** (AR-33, nos dois modos): `consume_document_received` recusa com 409
+**Duplicado** (AR-33): `consume_document_received` recusa com 409
 (`DuplicateDocumentError`) um arquivo cujo `sha256` já existe no tenant, em qualquer status. O
 mesmo arquivo com outro nome é duplicado, e arquivos diferentes com o mesmo nome são aceitos.
 Um `pg_advisory_xact_lock(hashtext(schema || ':' || sha256))` serializa envios concorrentes até o
@@ -428,8 +432,8 @@ evento, vale a checagem antiga por `original_filename`.
   `queued` · `running` · `done` · `failed` · `cancelled`.
 - `jobqueue/services.py:enqueue` faz `INSERT … ON CONFLICT DO NOTHING` sobre o índice único
   parcial e devolve o job ativo se ele já existir. Usa a transação corrente.
-- `manage.py run_worker` (ou `entrypoint.sh worker [args]`) roda N threads de trabalho e uma de
-  heartbeat:
+- `manage.py run_worker` (ou `entrypoint.sh worker [args]`) roda N threads de trabalho, uma de
+  heartbeat e uma do reaper:
   - **claim**: `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)` por
     `run_after, id`. Dois workers nunca pegam o mesmo job;
   - **execução**: troca para o tenant de `tenant_schema` e chama `ocr_job_task`,
@@ -450,7 +454,7 @@ evento, vale a checagem antiga por `original_filename`.
     (`Document.lock_expecting`). Se o status mudou (aprovação ou rejeição no meio da chamada
     paga), nada é gravado e o job termina `cancelled` (`last_error_type =
     DocumentStatusChanged`), sem encadear. Na extração, o metadata fica com `state =
-    "cancelled"`. O modo thread e os endpoints síncronos não travam;
+    "cancelled"`. O langextract manual (síncrono) não trava;
   - **resultado**: sucesso → `done` (o `ocr` enfileira a `extraction` na mesma transação);
     erro transitório (`TransientServiceError`, ou erro fora da task) com tentativas sobrando →
     `queued` com espera de 30 s, 2 min, 8 min e 30 min (±20%); permanente ou esgotado →
@@ -460,17 +464,41 @@ evento, vale a checagem antiga por `original_filename`.
     `metadata.processing_error` (`error_type`, `error`, `job_id`, `attempts`); `extraction` →
     `metadata.extraction.state = "failed"`, status inalterado; `erp_dispatch` → `erp.failed`
     (ERP_FAILED e tentativa FAILED, retentável e com resultado incerto) se o documento ainda
-    estiver em ERP_INTEGRATION_REQUESTED. Em `thread`, a falha continua deixando RECEIVED, e o
-    sweeper a fecha;
+    estiver em ERP_INTEGRATION_REQUESTED;
   - **heartbeat**: a cada 15 s, atualiza `heartbeat_at` dos jobs do processo e grava
     `/tmp/worker-alive` (liveness) se as threads de trabalho estiverem vivas;
   - **parada**: SIGTERM/SIGINT param os claims e esperam os jobs em curso até
     `DOCUPARSE_WORKER_SHUTDOWN_GRACE` (padrão 330 s; o OCR tem timeout de 300 s). O que não
-    terminou fica `running` e volta pela recuperação por heartbeat (AR-34). Um segundo sinal,
-    mais de 2 s depois do primeiro, sai na hora;
+    terminou fica `running` e volta pelo reaper. Um segundo sinal, mais de 2 s depois do
+    primeiro, sai na hora;
+  - **reaper** (AR-34, `jobqueue/reaper.py`): a cada `DOCUPARSE_JOB_REAPER_INTERVAL` s (padrão
+    30), em cada worker, trata os jobs `running` de **qualquer** worker com `heartbeat_at` mais
+    velho que `DOCUPARSE_JOB_LEASE_SECONDS` (padrão 120; comparado com `clock_timestamp()`). Com
+    tentativas sobrando, o job volta a `queued` com o backoff da fila (o heartbeat perdido conta
+    como tentativa); esgotado, vai a `failed` (`last_error_type = HeartbeatLost`) com o efeito
+    da falha definitiva na mesma transação. O `erp_dispatch` **nunca** volta à fila: não se sabe
+    se a Superlógica recebeu, então vira ERP_FAILED, e o reenvio é o manual. Nos dois casos, o
+    run que o worker morto deixou `RUNNING` é fechado como `FAILED` (o próximo job o reabre).
+    Um job por transação, com `FOR UPDATE SKIP LOCKED`: vários workers não brigam, e um erro no
+    efeito desfaz só aquele job, que é tentado de novo na passada seguinte. Um worker morto é
+    retomado em até lease + intervalo (~2,5 min). O lease vale para todas as etapas porque o
+    heartbeat roda numa thread separada: um OCR de 300 s continua batendo a cada 15 s. Se o
+    banco ficar fora por mais que o lease, um job vivo pode voltar à fila e a chamada paga
+    rodar de novo; a gravação final do worker antigo é descartada pela guarda `locked_by`
+    (`jobqueue_job_lock_lost`), mas o documento pode já ter sido gravado pelo `@task`;
   - **tabela ausente** (worker subindo antes da migration): loga e tenta de novo a cada 10 s.
 - O `@task` continua sem levantar exceção. O worker lê `TaskResult.error.retryable`, que é
   `True` quando a exceção é de um tipo em `retry_on`.
+- **Backfill** (`manage.py enqueue_pending_documents`, AR-34, `jobqueue/backfill.py`): por
+  tenant, fecha os runs `RUNNING` sem job ativo e iniciados há mais de
+  `--run-older-than-minutes` (padrão 10, para não fechar um langextract manual em curso),
+  enfileira `ocr` para RECEIVED sem `raw_text_uri` e `extraction` para
+  `metadata.extraction.state = "running"` (em OCR_COMPLETED/VALIDATION_PENDING) e para
+  OCR_COMPLETED sem extração nenhuma. Uma extração que já falhou (`state = "failed"`) não volta
+  sozinha. Enfileira sem `force` (a pré-checagem pula o que já está feito), com `triggered_by =
+  "backfill"`. Idempotente; sai com 1 se algum tenant falhar. Roda **à mão (ou num Job do k8s)
+  depois do rollout**, e não no initContainer `release`: durante o rollout, os pods antigos ainda
+  podem estar processando, e o backfill fecharia os runs deles e pagaria o OCR duas vezes.
 
 ---
 
@@ -951,7 +979,7 @@ O frontend usa o equivalente em JS (`frontend/src/shared/lib/tracing.ts`, `@open
 
 - **HTTP síncrono**: cabeçalho `traceparent`/`tracestate` (W3C Trace Context), propagado automaticamente pelas instrumentações de cliente HTTP.
 - **Eventos (Redis Streams)**: campo `trace_context: dict[str, str] | None` no schema base de evento (`contracts/events/schemas.py`), populado na publicação (`EventBus.publish()`) e usado no consumo para criar um `Span Link` (não parent-child, para não inflar a duração aparente do span de origem através da espera na fila).
-- **Threads de fundo do core**: `capture_current_span_link()` guarda o contexto da requisição e a thread do pool inicia seu span com um `Link` para ele.
+- **Fila durável do core**: o job não guarda o contexto da requisição, então o span `jobqueue.<step>` do worker começa um trace novo (com `jobqueue.job_id` e `document.id` como atributos para correlacionar). Até o AR-34, o pool em memória ligava os dois com `capture_current_span_link()`; levar o `traceparent` no `payload` do job é uma melhoria possível.
 
 ### Redação e segurança de dados sensíveis
 

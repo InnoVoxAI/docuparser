@@ -35,15 +35,13 @@ case "${1:-web}" in
         case "$(echo "${DOCUPARSE_MIGRATE_ON_BOOT:-true}" | tr '[:upper:]' '[:lower:]')" in
             1 | true | yes) release ;;
         esac
-        # 1 worker de propósito: o processamento de documentos roda num
-        # ThreadPoolExecutor em memória (documents/services/processing_queue.py),
-        # e cada worker do gunicorn criaria o próprio pool. Escalar com threads até
-        # existir a fila durável (fase 2 da revisão de arquitetura). Flags extras
-        # (ex.: --reload no compose) via GUNICORN_CMD_ARGS, lida pelo gunicorn.
+        # O processamento roda no worker da fila durável (modo `worker`), então
+        # o web não guarda estado e escala por processos. Flags extras (ex.:
+        # --reload no compose) via GUNICORN_CMD_ARGS, lida pelo gunicorn.
         echo "[entrypoint] Starting gunicorn..."
         exec uv run --frozen gunicorn core.wsgi:application \
             --bind 0.0.0.0:8000 \
-            --workers 1 \
+            --workers "${GUNICORN_WORKERS:-2}" \
             --threads "${GUNICORN_THREADS:-4}" \
             --timeout "${GUNICORN_TIMEOUT:-120}" \
             --access-logfile -

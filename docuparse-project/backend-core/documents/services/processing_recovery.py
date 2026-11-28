@@ -1,10 +1,13 @@
 """Recuperação de documentos que ficaram parados no processamento em segundo plano.
 
-O processamento roda num pool de threads dentro do processo do core
-(`processing_queue.py`). Se a tarefa falha sem registro (ex.: pod reiniciado no
-meio do OCR, conexão com o banco morta) o documento fica em RECEIVED e o run do
-orquestrador fica RUNNING para sempre: o frontend consulta o status sem fim e o
-retry manual do dashboard recusa, achando que ainda há uma execução em andamento.
+O processamento roda na fila durável (`jobqueue`), e quem recupera um job com o
+worker morto é o reaper (`jobqueue/reaper.py`, em até lease + 30 s). Este sweeper
+é a defesa para o que ficou **fora** da fila: um documento em RECEIVED sem job
+(ex.: o enqueue nunca aconteceu) ou um run do orquestrador RUNNING para sempre,
+que faz o frontend consultar o status sem fim.
+
+Documentos com job ativo (`queued`, inclusive esperando o backoff, ou `running`)
+e runs referenciados por um job ativo são ignorados: são do reaper.
 
 A extração tem o mesmo problema: ela grava `metadata.extraction.state="running"`
 antes de chamar o LLM, e se a thread morre o estado fica "running" para sempre
@@ -13,8 +16,8 @@ antes de chamar o LLM, e se a thread morre o estado fica "running" para sempre
 `sweep_stuck_processing` fecha esses runs como FAILED, tira os documentos de
 RECEIVED para OCR_FAILED e marca a extração presa como `failed` (o status do
 documento não muda, igual a uma falha real de extração), de onde tudo pode ser
-reprocessado. Roda pelo comando `manage.py sweep_stuck_documents` (CronJob), um
-schema de tenant por vez. É idempotente: rodar de novo não altera nada.
+reprocessado. Roda pelo comando `manage.py sweep_stuck_documents` (CronJob, a
+cada 30 min com `--older-than-minutes 60`), um schema de tenant por vez. É idempotente: rodar de novo não altera nada.
 
 Não mexe em ERP_INTEGRATION_REQUESTED: com `SuperlogicaMode.DISABLED` o
 documento fica nesse status de propósito.
@@ -160,26 +163,61 @@ class SweepResult:
         )
 
 
+def _active_jobs(schema: str):
+    from jobqueue.models import ProcessingJob
+
+    return ProcessingJob.objects.filter(
+        tenant_schema=schema, status__in=ProcessingJob.ACTIVE_STATUSES
+    )
+
+
+def oldest_queued_job_age(now=None) -> tuple[float | None, int]:
+    """Idade, em minutos, do job `queued` mais antigo já liberado para rodar
+    (`run_after` vencido), de todos os tenants, e quantos estão nessa situação.
+    `(None, 0)` com a fila em dia."""
+    from django.db.models import Min
+    from jobqueue.models import ProcessingJob
+
+    now = now or timezone.now()
+    ready = ProcessingJob.objects.filter(
+        status=ProcessingJob.Status.QUEUED, run_after__lte=now
+    )
+    agg = ready.aggregate(oldest=Min("run_after"))
+    if agg["oldest"] is None:
+        return None, 0
+    return (now - agg["oldest"]).total_seconds() / 60, ready.count()
+
+
 def sweep_stuck_processing(
     *, older_than: timedelta, dry_run: bool = False, now=None
 ) -> SweepResult:
     """Varre o schema atual. Considera parado:
 
-    - run RUNNING iniciado antes do corte;
-    - documento em RECEIVED sem alteração desde o corte e sem run RUNNING
-      recente (um run recente é processamento em andamento, não travado);
+    - run RUNNING iniciado antes do corte e sem job ativo que o referencie;
+    - documento em RECEIVED sem alteração desde o corte, sem job ativo e sem
+      run RUNNING recente (um run recente é processamento em andamento);
     - documento, em qualquer status, com `metadata.extraction.state="running"`
       sem alteração desde o corte e sem run RUNNING recente. Toda gravação do
       estado da extração também atualiza `Document.updated_at`, então o corte
-      por `updated_at` já cobre `metadata.extraction.updated_at`.
+      por `updated_at` já cobre `metadata.extraction.updated_at`. Também sem
+      job ativo.
     """
+    from django.db import connection
+
     now = now or timezone.now()
     cutoff = now - older_than
     result = SweepResult()
+    active_jobs = _active_jobs(connection.schema_name)
+    queued_document_ids = list(active_jobs.values_list("document_id", flat=True))
+    job_run_ids = list(
+        active_jobs.exclude(orchestration_run_id="").values_list(
+            "orchestration_run_id", flat=True
+        )
+    )
 
     stale_runs = OrchestrationRun.objects.filter(
         status=OrchestrationRun.Status.RUNNING, started_at__lt=cutoff
-    )
+    ).exclude(run_id__in=job_run_ids)
     result.stale_run_ids = list(stale_runs.values_list("run_id", flat=True))
     if result.stale_run_ids and not dry_run:
         OrchestrationRun.objects.filter(run_id__in=result.stale_run_ids).update(
@@ -194,6 +232,7 @@ def sweep_stuck_processing(
     candidates = (
         Document.objects.filter(status=Document.Status.RECEIVED, updated_at__lt=cutoff)
         .exclude(id__in=active_document_ids)
+        .exclude(id__in=queued_document_ids)
         .values_list("id", flat=True)
     )
 
@@ -213,6 +252,7 @@ def sweep_stuck_processing(
             metadata__extraction__state="running", updated_at__lt=cutoff
         )
         .exclude(id__in=active_document_ids)
+        .exclude(id__in=queued_document_ids)
         .values_list("id", flat=True)
     )
     extraction_message = (

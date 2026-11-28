@@ -94,3 +94,8 @@ Relacionado: [[Bugs pré-existentes na suíte de testes (encontrados na impl. 01
 ## Atualização 2026-11-27 (AR-24)
 
 As três tarefas do pool em `documents/services/processing_queue.py` (processamento, langextract e despacho do ERP) agora passam por `_with_fresh_connection`. O despacho do ERP era a última que faltava (branch `fix/ar-24-erp-dispatch-fresh-connection`). Relacionado: [[Revisão de arquitetura 2026-11]].
+
+
+## Atualização 2026-11-28 (AR-34): o pool saiu
+
+`processing_queue.py` (com `_with_fresh_connection`, `_run_document_processing_safely`, `reset_step`) e `test_processing_queue.py` foram removidos. O processamento roda só na fila durável (`jobqueue`, processo `run_worker`), que chama `close_old_connections()` a cada claim, heartbeat e passada do reaper. Um worker morto é recuperado pelo reaper (`jobqueue/reaper.py`, lease 120 s); o sweeper ficou como defesa para o que está fora da fila e ignora documentos e runs com job ativo. A regra "toda thread de fundo com ORM fecha/renova a conexão" continua valendo. Ver [[Fila durável em Postgres - desenho da fase 2 (AR-30..36)]].

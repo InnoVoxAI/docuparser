@@ -35,8 +35,8 @@ def orchestration_run(
     mas cujo chamador não re-levanta deixaria o run marcado COMPLETED por
     engano; não depende de ninguém lembrar de sinalizar a falha manualmente.
     `link` permite linkar o span raiz a um trace de origem que não é o pai
-    direto (ex.: request que disparou este processamento em outra thread —
-    mesmo padrão já usado em `processing_queue.capture_current_span_link`).
+    direto (ex.: request que disparou este processamento em outro processo,
+    capturado com `capture_current_span_link`).
 
     `resume=True` (com `run_id`) retoma um run que já existe em vez de criar
     outro: o writer o devolve a RUNNING (ou o cria, se não existir). É o que a

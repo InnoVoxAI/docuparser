@@ -12,14 +12,13 @@ from django.db.models import (
     F,
     IntegerField,
     OuterRef,
-    Q,
     Subquery,
     Value,
     When,
 )
 from django.db.models.functions import Coalesce
 from django.utils import timezone
-from orchestrator.models import OrchestrationRun, TaskExecution
+from orchestrator.models import TaskExecution
 
 from documents.models import Document
 
@@ -568,9 +567,9 @@ def build_process_stats() -> dict[str, Any]:
 
 
 class RetryAlreadyRunningError(Exception):
-    """Já existe uma execução em andamento pra este documento/step.
+    """Já existe um job ativo de OCR ou extração para o documento.
 
-    Em modo fila, `job_id` é o job ativo que barrou o retry (vai no 409)."""
+    `job_id` é o job ativo que barrou o retry (vai no 409)."""
 
     def __init__(self, message: str, *, job_id: int | None = None) -> None:
         super().__init__(message)
@@ -585,14 +584,13 @@ def _already_running_message(step: str) -> str:
 
 
 def enqueue_retry_step(document_id, step: str, *, triggered_by: str):
-    """Modo fila (AR-31): enfileira o retry da etapa e devolve o `ProcessingJob`.
+    """Enfileira o retry da etapa (AR-31) e devolve o `ProcessingJob`.
 
     O worker abre o run `retry_<step>` (via `payload["run_name"]`), e o retry de
     `ocr` encadeia a extração no mesmo run. O retry vai com `payload["force"]`
     (AR-33): quem pede para repetir quer rodar de novo, mesmo com o resultado já
     gravado, e o `force` do OCR passa à extração encadeada. Recusa com 409 se o documento já tem
-    um job ativo de OCR ou de extração, como a checagem por run RUNNING do modo
-    thread recusava durante o `document_processing`. A constraint parcial do
+    um job ativo de OCR ou de extração. A constraint parcial do
     `ProcessingJob` cobre a corrida entre dois retries da mesma etapa.
     """
     from django.db import transaction
@@ -618,52 +616,3 @@ def enqueue_retry_step(document_id, step: str, *, triggered_by: str):
                 _already_running_message(job.step), job_id=job.id
             )
     return job
-
-
-def retry_step(document_id, step: str, *, triggered_by: str):
-    """Modo thread (em `queue`, a view usa `enqueue_retry_step`).
-
-    Roda de novo, síncrono, o @task correspondente ao step, numa
-    orchestration_run própria (`retry_{step}`) marcada com `document_id` —
-    assim a nova TaskExecution aparece no histórico daquele step no
-    dashboard. Chamar o @task sem nenhuma orchestration_run ativa não é
-    seguro com o writer real: o decorator ainda gera um run_id avulso (só o
-    writer fake dos testes unitários tolera isso), mas o writer Django faz
-    TaskExecution.objects.create(orchestration_run=...) esperando uma
-    OrchestrationRun já existente com aquele run_id — por isso todo call
-    site real (aqui incluído) sempre abre orchestration_run explicitamente.
-    `triggered_by` (username de quem clicou) é obrigatório aqui — ao
-    contrário do pipeline automático, um retry manual sempre tem um
-    responsável identificável.
-
-    Recusa se já existe uma execução RUNNING pro mesmo documento/step —
-    achado real: um front-end/proxy travado numa chamada lenta (extração via
-    LLM passa fácil de 30-90s) pode acabar disparando uma nova chamada antes
-    da anterior terminar, empilhando execuções concorrentes sem que o
-    usuário tenha clicado de novo. Checagem simples de existência, não uma
-    trava de banco (select_for_update) — suficiente pra barrar o caso
-    patológico, não uma garantia sob concorrência pesada de verdade."""
-    if step not in RETRYABLE_STEPS:
-        raise ValueError(f"step '{step}' is not retryable")
-
-    already_running = (
-        OrchestrationRun.objects.filter(
-            document_id=document_id,
-            status=OrchestrationRun.Status.RUNNING,
-        )
-        .filter(Q(name="document_processing") | Q(name=f"retry_{step}"))
-        .exists()
-    )
-    if already_running:
-        raise RetryAlreadyRunningError(_already_running_message(step))
-
-    from docuparse_orchestrator.context import orchestration_run
-
-    from documents.services.ocr_processor import extraction_task, ocr_task
-
-    with orchestration_run(
-        f"retry_{step}", document_id=str(document_id), triggered_by=triggered_by
-    ):
-        if step == "ocr":
-            return ocr_task(document_id)
-        return extraction_task(document_id)

@@ -10,11 +10,10 @@ from docuparse_events import event_bus_from_env
 from docuparse_observability import log_event
 from events import ERPIntegrationRequestedEvent
 from jobqueue.models import ProcessingJob
-from jobqueue.services import enqueue, queue_mode
+from jobqueue.services import enqueue
 
 from documents.models import Document, ERPIntegrationAttempt, IntegrationSettings
 from documents.services.approved_exporter import export_approved_document_json
-from documents.services.processing_queue import submit_erp_dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -85,18 +84,12 @@ def publish_erp_integration_requested(
     event_bus_from_env(settings.DOCUPARSE_LOCAL_EVENT_DIR).publish(
         "erp.integration.requested", event
     )
-    if queue_mode():
-        # AR-31: o job existe se, e só se, a transição foi gravada. Com DISABLED
-        # não enfileira (de propósito: nada pode ir ao ERP por engano).
-        with transaction.atomic():
-            document.transition_to(Document.Status.ERP_INTEGRATION_REQUESTED)
-            if mode != IntegrationSettings.SuperlogicaMode.DISABLED:
-                _enqueue_erp_dispatch(document, event)
-    else:
+    # AR-31: o job existe se, e só se, a transição foi gravada. Com DISABLED
+    # não enfileira (de propósito: nada pode ir ao ERP por engano).
+    with transaction.atomic():
         document.transition_to(Document.Status.ERP_INTEGRATION_REQUESTED)
         if mode != IntegrationSettings.SuperlogicaMode.DISABLED:
-            # Sem worker de eventos no deploy: o conector roda em processo, com tenant.
-            submit_erp_dispatch(event)
+            _enqueue_erp_dispatch(document, event)
     log_event(
         logger,
         "erp.integration.requested published",

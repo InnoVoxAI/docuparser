@@ -23,7 +23,6 @@ from .views import (
     document_file_view,
     document_langextract_view,
     document_pipeline_view,
-    document_process_ocr_view,
     document_received_event_view,
     document_reprocess_ocr_view,
     document_retry_step_view,
@@ -59,11 +58,6 @@ urlpatterns = [
         name="document-delete",
     ),
     path("documents/<uuid:document_id>/file", document_file_view, name="document-file"),
-    path(
-        "documents/<uuid:document_id>/process-ocr",
-        document_process_ocr_view,
-        name="document-process-ocr",
-    ),
     path(
         "documents/<uuid:document_id>/reprocess-ocr",
         document_reprocess_ocr_view,

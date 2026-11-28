@@ -1,12 +1,15 @@
 """Worker da fila durável (AR-32).
 
-Um processo, três tipos de thread:
+Um processo, quatro tipos de thread:
 
 - **main**: a do comando `run_worker`. Recebe SIGTERM/SIGINT (o comando liga
   os handlers a `Worker.stop`), espera os jobs em curso até o prazo de parada e
   devolve 0.
 - **N threads de trabalho** (`--concurrency`): cada uma faz um loop de claim →
   troca de tenant → despacho → finalização, com a própria conexão.
+- **reaper** (AR-34): a cada 30 s, devolve à fila ou marca como `failed` os
+  jobs `running` de qualquer worker cujo heartbeat passou do lease (120 s).
+  Ver `jobqueue/reaper.py`.
 - **heartbeat**: a cada 15 s, atualiza `heartbeat_at` dos jobs deste processo e
   grava o arquivo de liveness (`/tmp/worker-alive`) se as threads de trabalho
   estiverem vivas. O banco fora do ar não impede a liveness: reiniciar o pod
@@ -16,7 +19,7 @@ O claim usa `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED LIMIT 1)`
 sobre o índice parcial `jobqueue_claim_idx`, então dois workers nunca pegam o
 mesmo job. Quem repete uma etapa é a fila: um erro transitório volta a `queued`
 com `run_after = now() + backoff(attempts)`. Um job que não terminou no prazo
-de parada fica `running` sem heartbeat e volta pela recuperação do AR-34.
+de parada fica `running` sem heartbeat e volta pelo reaper.
 
 AR-33: a falha definitiva (permanente ou esgotada) aplica o efeito no documento
 (`jobqueue/effects.py`) na mesma transação do `failed`. Um documento que mudou de
@@ -48,6 +51,12 @@ from opentelemetry import trace
 from jobqueue.backoff import backoff_seconds
 from jobqueue.dispatch import StepResult, run_step
 from jobqueue.models import ProcessingJob
+from jobqueue.reaper import (
+    DEFAULT_LEASE_SECONDS,
+    DEFAULT_REAPER_INTERVAL,
+    ReapReport,
+    reap_expired,
+)
 
 logger = logging.getLogger(__name__)
 _tracer = trace.get_tracer(__name__)
@@ -90,6 +99,28 @@ class Outcome:
 
 class TenantNotFound(Exception):
     pass
+
+
+def job_from_row(row: tuple) -> ClaimedJob:
+    """Monta o `ClaimedJob` das 9 primeiras colunas: id, tenant_schema,
+    document_id, step, attempts, max_attempts, orchestration_run_id,
+    triggered_by e payload (claim e reaper)."""
+    payload = row[8]
+    if isinstance(payload, (str, bytes)):
+        # O Django desliga a decodificação de jsonb do psycopg2: num cursor
+        # cru, o payload chega como texto.
+        payload = json.loads(payload)
+    return ClaimedJob(
+        id=row[0],
+        tenant_schema=row[1],
+        document_id=row[2] if isinstance(row[2], uuid.UUID) else uuid.UUID(str(row[2])),
+        step=row[3],
+        attempts=row[4],
+        max_attempts=row[5],
+        orchestration_run_id=row[6],
+        triggered_by=row[7],
+        payload=payload if isinstance(payload, dict) else {},
+    )
 
 
 def _table() -> str:
@@ -140,6 +171,8 @@ class Worker:
         heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
         alive_file: Path | None = DEFAULT_ALIVE_FILE,
         stop_event: threading.Event | None = None,
+        lease_seconds: float = DEFAULT_LEASE_SECONDS,
+        reaper_interval: float | None = DEFAULT_REAPER_INTERVAL,
         step_runner: Callable[[ClaimedJob, Any], StepResult] = run_step,
         rng: random.Random | None = None,
     ) -> None:
@@ -155,6 +188,8 @@ class Worker:
         self.shutdown_grace = shutdown_grace
         self.heartbeat_interval = heartbeat_interval
         self.alive_file = alive_file
+        self.lease_seconds = lease_seconds
+        self.reaper_interval = reaper_interval
         self.identity = f"{socket.gethostname()}:{os.getpid()}"
         self._stop = stop_event or threading.Event()
         self._heartbeat_stop = threading.Event()
@@ -195,9 +230,16 @@ class Worker:
         heartbeat = threading.Thread(
             target=self._heartbeat_loop, name="jobqueue-heartbeat", daemon=True
         )
+        reaper = None
+        if self.reaper_interval:
+            reaper = threading.Thread(
+                target=self._reaper_loop, name="jobqueue-reaper", daemon=True
+            )
         for thread in self._threads:
             thread.start()
         heartbeat.start()
+        if reaper is not None:
+            reaper.start()
 
         # Espera com timeout, e não um wait() sem prazo, para os signal handlers
         # (que rodam na main thread) serem atendidos logo.
@@ -216,12 +258,14 @@ class Worker:
         leftover = self.active_job_ids()
         if leftover:
             # As threads são daemon: o processo sai mesmo assim. Os jobs ficam
-            # `running` sem heartbeat e voltam pela recuperação (AR-34).
+            # `running` sem heartbeat e voltam pelo reaper (AR-34).
             logger.warning(
                 "jobqueue_worker_grace_expired | unfinished_jobs=%s", leftover
             )
         self._heartbeat_stop.set()
         heartbeat.join(5.0)
+        if reaper is not None:
+            reaper.join(5.0)
         logger.info("jobqueue_worker_stopped | identity=%s", self.identity)
         return 0
 
@@ -273,6 +317,36 @@ class Worker:
             if self._heartbeat_stop.wait(self.heartbeat_interval):
                 break
         self._close_connection()
+
+    def _reaper_loop(self) -> None:
+        # O reaper para junto com os claims: na parada, os jobs que sobrarem
+        # são de outro worker vivo ou voltam pelo reaper dele.
+        while not self._stop.wait(self.reaper_interval):
+            self.reaper_tick()
+        self._close_connection()
+
+    def reaper_tick(self) -> ReapReport | None:
+        """Uma passada do reaper (AR-34). Erros são logados, não propagados."""
+        try:
+            close_old_connections()
+            report = reap_expired(lease_seconds=self.lease_seconds, rng=self._rng)
+        except ProgrammingError as exc:
+            if not _is_missing_table(exc):
+                logger.exception("jobqueue_reaper_failed")
+            self._close_connection()
+            return None
+        except Exception:
+            logger.exception("jobqueue_reaper_failed")
+            self._close_connection()
+            return None
+        if report.total or report.errors:
+            logger.warning(
+                "jobqueue_reaper_pass | requeued=%s | failed=%s | errors=%s",
+                report.requeued,
+                report.failed,
+                report.errors,
+            )
+        return report
 
     def heartbeat_tick(self) -> int:
         """Uma batida: atualiza os jobs deste processo e grava a liveness.
@@ -360,24 +434,7 @@ class Worker:
             row = cursor.fetchone()
         if row is None:
             return None
-        payload = row[8]
-        if isinstance(payload, (str, bytes)):
-            # O Django desliga a decodificação de jsonb do psycopg2: num cursor
-            # cru, o payload chega como texto.
-            payload = json.loads(payload)
-        return ClaimedJob(
-            id=row[0],
-            tenant_schema=row[1],
-            document_id=row[2]
-            if isinstance(row[2], uuid.UUID)
-            else uuid.UUID(str(row[2])),
-            step=row[3],
-            attempts=row[4],
-            max_attempts=row[5],
-            orchestration_run_id=row[6],
-            triggered_by=row[7],
-            payload=payload if isinstance(payload, dict) else {},
-        )
+        return job_from_row(row)
 
     def run_job(self, job: ClaimedJob, locked_by: str) -> Outcome:
         with _tracer.start_as_current_span(
@@ -515,7 +572,7 @@ class Worker:
                 finalized = cursor.rowcount == 1
 
             if not finalized:
-                # A recuperação (AR-34) já devolveu o job à fila ou o marcou
+                # O reaper (AR-34) já devolveu o job à fila ou o marcou
                 # como falho: não sobrescrever nem encadear.
                 logger.warning(
                     "jobqueue_job_lock_lost | job_id=%s | locked_by=%s | outcome=%s",

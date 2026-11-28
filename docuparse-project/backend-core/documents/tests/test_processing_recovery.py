@@ -16,6 +16,7 @@ from tenants.models import Tenant
 from documents.models import Document
 from documents.services.processing_recovery import (
     STUCK_ERROR_TYPE,
+    oldest_queued_job_age,
     sweep_stuck_processing,
 )
 
@@ -256,6 +257,130 @@ class SweepStuckProcessingTests(TestCase):
 
         assert first.changed
         assert not second.changed
+
+    # --- AR-34: o que tem job ativo é do reaper -------------------------------
+
+    def _job(self, document, step="ocr", *, status="queued", run_id=""):
+        from jobqueue.models import ProcessingJob
+        from jobqueue.services import enqueue
+
+        job, _ = enqueue(document, step, orchestration_run_id=run_id)
+        if status != "queued":
+            ProcessingJob.objects.filter(id=job.id).update(
+                status=status, attempts=1, locked_by="host:1:w"
+            )
+        return job
+
+    def test_received_document_waiting_backoff_in_the_queue_is_left_alone(
+        self,
+    ) -> None:
+        document = self._document()
+        self._job(document, status="queued")
+
+        result = sweep_stuck_processing(older_than=THIRTY_MIN, now=self.now)
+
+        assert result.stuck_document_ids == []
+        document.refresh_from_db()
+        assert document.status == Document.Status.RECEIVED
+
+    def test_received_document_with_running_job_is_left_alone(self) -> None:
+        document = self._document()
+        self._job(document, status="running")
+
+        result = sweep_stuck_processing(older_than=THIRTY_MIN, now=self.now)
+
+        assert result.stuck_document_ids == []
+
+    def test_stuck_extraction_with_active_job_is_left_alone(self) -> None:
+        document = self._document(
+            status=Document.Status.OCR_COMPLETED,
+            metadata={"extraction": {"state": "running"}},
+        )
+        self._job(document, "extraction", status="running")
+
+        result = sweep_stuck_processing(older_than=THIRTY_MIN, now=self.now)
+
+        assert result.stuck_extraction_ids == []
+
+    def test_old_run_of_an_active_job_is_not_closed(self) -> None:
+        document = self._document(status=Document.Status.OCR_COMPLETED)
+        run = self._run(document=document)
+        self._job(document, "extraction", status="running", run_id=run.run_id)
+
+        result = sweep_stuck_processing(older_than=THIRTY_MIN, now=self.now)
+
+        assert result.stale_run_ids == []
+        run.refresh_from_db()
+        assert run.status == OrchestrationRun.Status.RUNNING
+
+    def test_finished_job_does_not_protect_the_document(self) -> None:
+        document = self._document()
+        self._job(document, status="failed")
+
+        result = sweep_stuck_processing(older_than=THIRTY_MIN, now=self.now)
+
+        assert result.stuck_document_ids == [str(document.id)]
+
+    def test_job_of_another_tenant_does_not_protect_the_document(self) -> None:
+        from jobqueue.services import enqueue
+
+        document = self._document()
+        enqueue(document.id, "ocr", tenant_schema="tenant_other")
+
+        result = sweep_stuck_processing(older_than=THIRTY_MIN, now=self.now)
+
+        assert result.stuck_document_ids == [str(document.id)]
+
+
+class OldestQueuedJobTests(TestCase):
+    def setUp(self) -> None:
+        self.tenant = Tenant.objects.create(slug="tenant-lag", name="Lag")
+        connection.set_tenant(self.tenant)
+        self.now = timezone.now()
+
+    def _queued(self, *, ready_minutes_ago: float):
+        from jobqueue.services import enqueue
+
+        document = Document.objects.create(
+            channel="manual",
+            file_uri="local://documents/tenant-lag/doc/original",
+            original_filename=f"{uuid.uuid4()}.pdf",
+        )
+        job, _ = enqueue(
+            document,
+            "ocr",
+            run_after=self.now - timedelta(minutes=ready_minutes_ago),
+        )
+        return job
+
+    def test_empty_queue(self) -> None:
+        assert oldest_queued_job_age(now=self.now) == (None, 0)
+
+    def test_oldest_ready_job_and_count(self) -> None:
+        self._queued(ready_minutes_ago=12)
+        self._queued(ready_minutes_ago=3)
+        self._queued(ready_minutes_ago=-10)  # em backoff: ainda não liberado
+
+        minutes, count = oldest_queued_job_age(now=self.now)
+
+        assert round(minutes) == 12
+        assert count == 2
+
+    def test_command_logs_the_queue_lag(self) -> None:
+        self._queued(ready_minutes_ago=7)
+        output = StringIO()
+
+        with self.assertLogs(
+            "documents.management.commands.sweep_stuck_documents", "INFO"
+        ) as logs:
+            call_command(
+                "sweep_stuck_documents", "--tenant", self.tenant.slug, stdout=output
+            )
+
+        assert any("jobqueue_oldest_queued | minutes=7" in line for line in logs.output)
+        assert (
+            "fila: 1 job(s) queued liberados, o mais antigo há 7" in output.getvalue()
+        )
 
 
 class SweepStuckDocumentsCommandTests(TestCase):

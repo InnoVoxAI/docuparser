@@ -443,11 +443,58 @@ comportamento.
 - **Testes:** `jobqueue/tests/test_reaper.py`, `jobqueue/tests/test_backfill.py`, ajustes em
   `documents/tests/test_processing_recovery.py`.
 - **Depende de:** AR-31, AR-32 e AR-33.
+- **Como ficou (2026-11-28, commit em `dev`):** desenho aprovado pelo usuário, com as seis
+  recomendações.
+  (1) **Reaper** em `jobqueue/reaper.py:reap_expired`, numa **thread própria** do worker
+  (`Worker._reaper_loop`/`reaper_tick`), a cada `DOCUPARSE_JOB_REAPER_INTERVAL` s (padrão 30). **Lease
+  único** `DOCUPARSE_JOB_LEASE_SECONDS` (padrão 120) para todas as etapas: o heartbeat roda em
+  thread separada da que executa o job, então o OCR de 300 s continua batendo. Um job por transação:
+  `SELECT … WHERE status='running' AND COALESCE(heartbeat_at, locked_at, updated_at) <
+  clock_timestamp() - lease … FOR UPDATE SKIP LOCKED LIMIT 1`. Com tentativas sobrando → `queued`
+  com `backoff_seconds(attempts)` e `last_error_type=HeartbeatLost`; esgotado → `failed` +
+  `apply_failure_effect` com o tenant setado na mesma transação; `erp_dispatch` sempre `failed`
+  (ERP_FAILED). O run `RUNNING` do job é fechado como `FAILED` nos dois casos. Erro no efeito desfaz
+  só aquele job (fica `running`, pulado no resto da passada, tentado na próxima). Tenant inexistente
+  → só `failed`. O `_finalize` do worker antigo perde a guarda `locked_by` e não encadeia.
+  `worker.job_from_row` passou a ser compartilhado pelo claim e pelo reaper.
+  (2) **Backfill** `manage.py enqueue_pending_documents [--tenant] [--dry-run]
+  [--run-older-than-minutes 10]` (`jobqueue/backfill.py`): fecha runs `RUNNING` sem job ativo e
+  **iniciados há mais de 10 min** (protege um langextract manual em curso; fora do tasks.md
+  original), enfileira `ocr` para RECEIVED sem `raw_text_uri` e `extraction` para `state="running"`
+  em OCR_COMPLETED/VALIDATION_PENDING e para OCR_COMPLETED sem `ExtractionResult` e **sem `state`**:
+  uma extração `failed` não volta sozinha (decisão de implementação: refazer a chamada paga é do
+  operador). Sem `force`, `triggered_by="backfill"`. Roda **à mão ou num Job do k8s depois do
+  rollout**, não no initContainer `release` (o manifesto vai no AR-35).
+  (3) **Pool e flag removidos:** `processing_queue.py`, `test_processing_queue.py`,
+  `DOCUPARSE_PROCESSING_MODE`, `queue_mode()`, `core/env.py:env_choice` (e `core/tests/test_env.py`),
+  o `retry_step` síncrono, `ocr_task`/`extraction_task` (só o pool usava; a fila usa os `*_job_task`)
+  e `ocr_processor.current_step`/`reset_step`. **O endpoint `process-ocr` saiu** (sem chamador; o
+  langextract manual continua síncrono). `settings.py` (comentário do `CONN_HEALTH_CHECKS`),
+  `entrypoint.sh` (`--workers "${GUNICORN_WORKERS:-2}"`, sem o comentário do pool) e `.env.example`
+  (sem `DOCUPARSE_PROCESSING_*`, com `DOCUPARSE_JOB_LEASE_SECONDS`, `DOCUPARSE_JOB_REAPER_INTERVAL`,
+  `DOCUPARSE_WORKER_SHUTDOWN_GRACE` e `GUNICORN_WORKERS`). **Compose:** serviço novo
+  `backend-core-worker` (sem ele nada processa localmente).
+  (4) **Sweeper:** ignora documentos com job ativo (`queued`, inclusive em backoff, ou `running`) e
+  runs referenciados por job ativo do tenant. Loga `jobqueue_oldest_queued | minutes=X | count=N`
+  (job `queued` com `run_after` vencido mais antigo, global) no início do comando. Só log: o core não
+  tem métricas OTel (gauge no AR-73). O CronJob `*/30` com `--older-than-minutes 60` fica para a
+  branch k8s do AR-35.
+  (5) **Testes do modo thread:** os 9 do pool saíram; `test_process_dashboard_api.py`, `test_api.py`,
+  `test_erp_flow.py`, `test_enqueue.py` e `test_document_pipeline_integration.py` migraram para a
+  fila (helpers que enfileiram e drenam com `claim_next`/`run_job`). Os testes de retry do AR-27
+  passaram a contar as tentativas do job (ConnectTimeout: 5 chamadas, não 3). Os dois testes de
+  `process-ocr` chamam o serviço direto.
+  **Mudança visível:** a falha definitiva de OCR agora leva o documento a OCR_FAILED na hora (efeito
+  do AR-33, antes só em `queue`), e no dashboard ele sai do filtro "pending" e fica só em "fail".
+  O span `jobqueue.<step>` não tem mais `Link` com a requisição de origem (o pool usava
+  `capture_current_span_link`).
+  **Risco aceito:** banco fora por mais que o lease devolve um job vivo à fila; a chamada paga pode
+  rodar duas vezes, e o `run_step` do worker antigo pode gravar o documento antes da guarda.
 
 ### AR-35 · Deployment `docuparser-core-worker` (compose e k8s) ⚠️
-- **Compose:** serviço `backend-core-worker` com a mesma imagem e `command: ["worker"]`, o mesmo
-  env do `backend-core` e `depends_on: backend-core-release (service_completed_successfully)`.
-  Sem porta.
+- **Compose:** **já feito no AR-34** (serviço `backend-core-worker`, `command: ["worker"]`, mesmas
+  âncoras do `backend-core`, `depends_on` no release, postgres, minio, backend-ocr e
+  langextract-service). Falta validar com `docker compose config` no scratchpad.
 - **k8s** (repo `innovox-kubernetes-deployments`, branch nova a partir de `main`, depois de
   `chore/docuparser-probes-resources` e `chore/docuparser-core-release`):
   `apps/docuparser/{hml,prod}/docuparser-core/worker-deployment.yaml`. Fica em `docuparser-core/`
@@ -465,7 +512,12 @@ comportamento.
     sem limite de CPU. O worker segura arquivos e o texto do OCR em memória: medir com `kubectl top`
     depois de uma semana.
   - Web: a env `GUNICORN_WORKERS` (2) entra na ConfigMap junto com esta branch.
-  - CronJob: ajuste de schedule e args do AR-34.
+  - CronJob (AR-34): `schedule: "*/30 * * * *"` e `--older-than-minutes 60` em
+    `docuparser-core/cronjob.yaml` (hml e prod, sobre `chore/docuparser-sweep-cronjob`).
+  - Env opcionais do worker (padrões no código): `DOCUPARSE_JOB_LEASE_SECONDS` (120),
+    `DOCUPARSE_JOB_REAPER_INTERVAL` (30), `DOCUPARSE_WORKER_SHUTDOWN_GRACE` (330).
+  - Remover `DOCUPARSE_PROCESSING_MODE`/`DOCUPARSE_PROCESSING_WORKERS` das ConfigMaps, se existirem
+    (o código não lê mais).
 - **Ordem do deploy** (tag com AR-30..34): (1) o web sobe; o initContainer migra o `public` e cria
   `jobqueue_processingjob`; (2) o worker sobe; (3) roda uma vez `kubectl exec deploy/docuparser-core-worker --
   uv run python manage.py enqueue_pending_documents --dry-run`, depois sem `--dry-run`. Se houver

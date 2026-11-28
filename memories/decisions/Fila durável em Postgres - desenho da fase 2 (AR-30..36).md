@@ -67,6 +67,16 @@ Detalhamento em `docs/architecture-review-2026-11/tasks.md` (fase 2, em `dev` de
 - [bug] Num side effect de mock dentro de um job, `_in_tenant` volta o schema para o `public` no meio do job ("relation documents_document does not exist"). Atualize direto, porque o tenant já está setado.
 - [fato] Testes: `jobqueue/tests/test_idempotency.py` 22, `test_duplicate_sha256.py` 7.
 
+## AR-34 implementado (2026-11-28, commit direto em `dev`)
+- [decisao] Reaper em `jobqueue/reaper.py:reap_expired`, numa thread própria do worker (`DOCUPARSE_JOB_REAPER_INTERVAL`, 30 s). Lease único `DOCUPARSE_JOB_LEASE_SECONDS` (120) para todas as etapas: o heartbeat roda em thread separada, então o OCR de 300 s continua batendo.
+- [decisao] Um job por transação, `FOR UPDATE SKIP LOCKED`, comparando com `clock_timestamp()`. Sobra tentativa → `queued` com backoff (`HeartbeatLost`); esgotado → `failed` + `apply_failure_effect` com o tenant setado; `erp_dispatch` sempre `failed` (ERP_FAILED). O run RUNNING do job é fechado como FAILED. Erro no efeito desfaz só aquele job.
+- [decisao] Backfill `enqueue_pending_documents [--tenant] [--dry-run] [--run-older-than-minutes 10]` (`jobqueue/backfill.py`), à mão depois do rollout, não no initContainer `release` (os pods antigos ainda processando pagariam o OCR duas vezes). Extração `failed` não volta sozinha. Sem `force`.
+- [decisao] Saíram `processing_queue.py`, `DOCUPARSE_PROCESSING_MODE`, `queue_mode`, `env_choice`, o `retry_step` síncrono, `ocr_task`/`extraction_task` e o endpoint `process-ocr` (sem chamador). O langextract manual continua síncrono. `GUNICORN_WORKERS` padrão 2. Compose ganhou `backend-core-worker`.
+- [decisao] O sweeper ignora documentos com job ativo (inclusive em backoff) e runs de job ativo; loga `jobqueue_oldest_queued | minutes | count` (só log, o core não tem métricas OTel).
+- [fato] Mudança visível: falha definitiva de OCR → OCR_FAILED na hora (sai de "pending" no dashboard). O span `jobqueue.<step>` não tem mais Link com a requisição.
+- [bug] Risco aceito: banco fora por mais que o lease devolve job vivo à fila; a chamada paga pode repetir e o `run_step` antigo pode gravar o documento antes da guarda `locked_by`.
+- [fato] Testes: `jobqueue/tests/test_reaper.py` 13 (TransactionTestCase com tenant real), `test_backfill.py` 12, `test_processing_recovery.py` 29. Os testes de modo thread migraram para fila (helpers que drenam com `claim_next`/`run_job`).
+
 ## Plano
 Ordem: AR-30 → (AR-31 ∥ AR-32) → AR-33 → AR-34 → AR-35; AR-36 no fim. Flag `DOCUPARSE_PROCESSING_MODE=thread|queue` até o AR-34, que remove o pool, libera gunicorn com mais de 1 worker e muda o CronJob do sweeper para 30 min / `--older-than-minutes 60`. O AR-35 cria `docuparser-core-worker` (args worker, liveness por exec em `/tmp/worker-alive`, grace de 360 s, resources iguais ao web do AR-05) em `docuparser-core/`, para pegar o sed da tag.
 

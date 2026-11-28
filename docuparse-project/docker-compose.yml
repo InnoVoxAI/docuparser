@@ -230,6 +230,30 @@ services:
       minio-setup:
         condition: service_completed_successfully
 
+  # Worker da fila durável (AR-32/AR-34): sem ele nada processa os documentos
+  # (OCR, extração e envio ao ERP). Mesma imagem, volumes e env do backend-core.
+  # O --reload do GUNICORN_CMD_ARGS não vale aqui: reinicie o serviço ao editar.
+  backend-core-worker:
+    build: *backend-core-build
+    command: ["worker"]
+    volumes: *backend-core-volumes
+    env_file:
+      - .env
+    environment: *backend-core-env
+    networks:
+      - docuparse-network
+    depends_on:
+      backend-core-release:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      backend-ocr:
+        condition: service_started
+      langextract-service:
+        condition: service_started
+
   backend-com:
     build:
       context: .

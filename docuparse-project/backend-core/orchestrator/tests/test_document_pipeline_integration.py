@@ -10,13 +10,37 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import TestCase
 from documents.models import Document, ValidationDecision
-from documents.services.processing_queue import _run_document_processing
 from documents.views import validation_decision_task
 from docuparse_orchestrator.context import orchestration_run
 from docuparse_storage import LocalStorage, document_original_key
 from tenants.models import Tenant
 
 from orchestrator.models import OrchestrationRun, TaskExecution
+
+
+def _run_document_processing(document_id, tenant) -> None:
+    """Pipeline pela fila (AR-34; o pool em memória saiu): enfileira o OCR e
+    roda o worker até não sobrar job ativo. Um job reagendado por erro
+    transitório é liberado na hora (`run_after` = agora), para o teste não
+    esperar o backoff."""
+    from django.utils import timezone
+    from jobqueue.models import ProcessingJob
+    from jobqueue.services import enqueue
+    from jobqueue.worker import Worker
+
+    enqueue(document_id, ProcessingJob.Step.OCR, tenant_schema=tenant.schema_name)
+    worker = Worker(alive_file=None, reaper_interval=None)
+    for _ in range(20):
+        job = worker.claim_next("host:1:test")
+        if job is None:
+            released = ProcessingJob.objects.filter(
+                status=ProcessingJob.Status.QUEUED
+            ).update(run_after=timezone.now())
+            if not released:
+                break
+            continue
+        worker.run_job(job, "host:1:test")
+    connection.set_tenant(tenant)
 
 
 class DocumentPipelineIntegrationTests(TestCase):
@@ -78,7 +102,7 @@ class DocumentPipelineIntegrationTests(TestCase):
                     "requires_human_validation": True,
                 }
 
-                _run_document_processing(self.document.id, self.tenant, None)
+                _run_document_processing(self.document.id, self.tenant)
 
         processing_run = OrchestrationRun.objects.get(name="document_processing")
         assert processing_run.status == OrchestrationRun.Status.COMPLETED
@@ -124,19 +148,20 @@ class DocumentPipelineIntegrationTests(TestCase):
                 "documents.services.service_errors.requests.request",
                 side_effect=side_effect,
             ) as http_request:
-                _run_document_processing(self.document.id, self.tenant, None)
+                _run_document_processing(self.document.id, self.tenant)
         return http_request
 
     def _assert_ocr_failed(self, *, attempt: int, error_type: str) -> None:
         processing_run = OrchestrationRun.objects.get(name="document_processing")
         assert processing_run.status == OrchestrationRun.Status.FAILED
 
-        tasks = list(processing_run.task_executions.all())
-        assert len(tasks) == 1
-        assert tasks[0].task_name == "ocr"
-        assert tasks[0].status == "ERROR"
-        assert tasks[0].attempt == attempt
-        assert tasks[0].error_type == error_type
+        # Uma execução por tentativa do job, todas no mesmo run (resume).
+        tasks = list(processing_run.task_executions.order_by("created_at"))
+        assert len(tasks) == attempt
+        assert {task.task_name for task in tasks} == {"ocr"}
+        assert all(task.status == "ERROR" for task in tasks)
+        assert tasks[-1].attempt == attempt
+        assert tasks[-1].error_type == error_type
 
         self.document.refresh_from_db()
         assert self.document.status != Document.Status.VALIDATION_PENDING
@@ -150,14 +175,15 @@ class DocumentPipelineIntegrationTests(TestCase):
         assert http_request.call_count == 1
         self._assert_ocr_failed(attempt=1, error_type="PermanentServiceError")
 
-    def test_ocr_timeout_is_transient_and_calls_ocr_three_times(self) -> None:
-        """AR-27 (aceite): timeout de conexão faz retry até max_attempts (3)."""
+    def test_ocr_timeout_is_transient_and_calls_ocr_five_times(self) -> None:
+        """AR-27 (aceite): timeout de conexão volta à fila até o max_attempts
+        do job de OCR (5, `jobqueue/policy.py`)."""
         http_request = self._run_with_ocr_http(
             requests.ConnectTimeout("connect timeout")
         )
 
-        assert http_request.call_count == 3
-        self._assert_ocr_failed(attempt=3, error_type="TransientServiceError")
+        assert http_request.call_count == 5
+        self._assert_ocr_failed(attempt=5, error_type="TransientServiceError")
 
     def test_ocr_http_500_and_read_timeout_are_permanent(self) -> None:
         """O backend-ocr devolve 500 para qualquer erro do OpenRouter (até
@@ -188,8 +214,7 @@ class DocumentPipelineIntegrationTests(TestCase):
 
         assert http_request.call_count == 3
         processing_run = OrchestrationRun.objects.get(name="document_processing")
-        ocr_execution = processing_run.task_executions.get(task_name="ocr")
-        assert ocr_execution.status == "OK"
+        ocr_execution = processing_run.task_executions.get(task_name="ocr", status="OK")
         assert ocr_execution.attempt == 2
 
     def test_non_http_ocr_failure_is_not_retried(self) -> None:
@@ -209,7 +234,7 @@ class DocumentPipelineIntegrationTests(TestCase):
                     RuntimeError("backend-ocr unavailable")
                 )
 
-                _run_document_processing(self.document.id, self.tenant, None)
+                _run_document_processing(self.document.id, self.tenant)
 
         assert ocr_client_class.return_value.process_document.call_count == 1
         self._assert_ocr_failed(attempt=1, error_type="RuntimeError")

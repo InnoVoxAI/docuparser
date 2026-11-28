@@ -1,8 +1,9 @@
 """Enfileiramento na fila durável.
 
 O worker (AR-32) usa o `enqueue` para encadear `ocr` → `extraction`. As rotas
-(AR-31: document-received, ERP, retry de etapa e reprocess) o usam quando
-`DOCUPARSE_PROCESSING_MODE=queue`; em `thread`, seguem com o pool em memória.
+(AR-31: document-received, ERP, retry de etapa e reprocess) e o backfill
+`enqueue_pending_documents` (AR-34) o usam. Desde o AR-34 a fila é o único modo
+(o pool em memória e a flag `DOCUPARSE_PROCESSING_MODE` saíram).
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from django.conf import settings
 from django.db import connection
 from django.utils import timezone
 from django_tenants.utils import get_public_schema_name
@@ -31,14 +31,6 @@ RUN_NAME_KEY = "run_name"
 # terminam sem chamar o serviço pago. O reprocess e o retry de etapa a mandam, e
 # o `ocr` a repassa à extração encadeada.
 FORCE_KEY = "force"
-
-
-def queue_mode() -> bool:
-    """True quando as rotas devem enfileirar em vez de usar o pool em memória.
-
-    Lido a cada chamada (e não no import) para valer o `override_settings`.
-    """
-    return settings.DOCUPARSE_PROCESSING_MODE == "queue"
 
 
 def _resolve_schema(tenant_schema: str | None) -> str:

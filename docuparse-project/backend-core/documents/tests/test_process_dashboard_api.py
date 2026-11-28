@@ -7,7 +7,7 @@ from unittest.mock import patch
 from catalog.models import LayoutConfig, SchemaConfig
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from django.urls import reverse
 from docuparse_orchestrator.context import orchestration_run
 from docuparse_storage import LocalStorage, document_original_key
@@ -20,8 +20,23 @@ from tenants.models import Tenant, UserProfile
 from users.models import Permission, Role
 
 from documents.models import Document, ValidationDecision
-from documents.services.processing_queue import _run_document_processing
 from documents.views import validation_decision_task
+
+
+def _run_pipeline(document_id, tenant) -> None:
+    """Enfileira o OCR e roda o worker até a fila esvaziar (o OCR encadeia a
+    extração). Faz o papel do antigo `_run_document_processing` do pool."""
+    from jobqueue.services import enqueue
+
+    enqueue(document_id, ProcessingJob.Step.OCR, tenant_schema=tenant.schema_name)
+    _drain_queue(tenant)
+
+
+def _drain_queue(tenant) -> None:
+    worker = Worker(alive_file=None, reaper_interval=None)
+    while (job := worker.claim_next("host:1:test")) is not None:
+        worker.run_job(job, "host:1:test")
+    connection.set_tenant(tenant)
 
 
 def _jwt_for(user, tenant) -> str:
@@ -77,11 +92,10 @@ class ProcessDashboardAPITests(TestCase):
         document.save(update_fields=["file_uri"])
         return document
 
-    @override_settings(DOCUPARSE_PROCESSING_MODE="queue")
     def test_queued_retry_runs_in_the_worker_and_shows_as_retry_run(self) -> None:
-        """AR-31: em modo fila, o retry responde 202 e o worker grava a execução
-        no run `retry_ocr` (encadeando a extração no mesmo run), atribuída a
-        quem clicou, como o retry síncrono do modo thread."""
+        """AR-31: o retry responde 202 e o worker grava a execução no run
+        `retry_ocr` (encadeando a extração no mesmo run), atribuída a quem
+        clicou."""
         with (
             tempfile.TemporaryDirectory() as storage_dir,
             patch.dict(os.environ, {"DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir}),
@@ -157,7 +171,7 @@ class ProcessDashboardAPITests(TestCase):
                     "confidence": 0.5,
                     "requires_human_validation": True,
                 }
-                _run_document_processing(document_ok.id, self.tenant, None)
+                _run_pipeline(document_ok.id, self.tenant)
 
             with orchestration_run(
                 "document_validation",
@@ -178,7 +192,7 @@ class ProcessDashboardAPITests(TestCase):
                 ocr_client_class_error.return_value.process_document.side_effect = (
                     RuntimeError("backend-ocr indisponível")
                 )
-                _run_document_processing(document_error.id, self.tenant, None)
+                _run_pipeline(document_error.id, self.tenant)
 
             # --- lista da sidebar ---
             list_response = self.client.get(reverse("processes-dashboard"))
@@ -235,20 +249,28 @@ class ProcessDashboardAPITests(TestCase):
             assert error_steps["extraction"]["status"] == "PENDING"
 
             # --- retry manual do step com erro ---
-            with patch(
-                "documents.services.ocr_processor.OCRClient"
-            ) as ocr_client_class_retry:
+            with (
+                patch(
+                    "documents.services.ocr_processor.OCRClient"
+                ) as ocr_client_class_retry,
+                patch(
+                    "documents.services.ocr_processor.LangExtractClient"
+                ) as langextract_retry,
+            ):
                 ocr_client_class_retry.return_value.process_document.return_value = {
                     "raw_text": "recuperado",
                     "document_type": "digital_pdf",
                     "engine_used": "mock",
                 }
+                langextract_retry.return_value.extract_with_schema.return_value = {
+                    "fields": {},
+                    "confidence": 0.5,
+                }
                 retry_response = self.client.post(
                     reverse("document-retry-step", args=[document_error.id, "ocr"])
                 )
-
-            assert retry_response.status_code == 200
-            assert retry_response.json()["status"] == "ok"
+                assert retry_response.status_code == 202, retry_response.content
+                _drain_queue(self.tenant)
 
             after_retry = self.client.get(
                 reverse("document-pipeline", args=[document_error.id])
@@ -281,11 +303,12 @@ class ProcessDashboardAPITests(TestCase):
         assert OrchestrationRun.objects.filter(
             document_id=document_ok.id, name="document_validation"
         ).exists()
+        # OCR com erro, o retry do OCR e a extração que o retry encadeia.
         assert (
             TaskExecution.objects.filter(
                 orchestration_run__document_id=document_error.id
             ).count()
-            == 2
+            == 3
         )
 
     def test_list_filters_by_fail_pending_completed_and_stage(self) -> None:
@@ -324,20 +347,16 @@ class ProcessDashboardAPITests(TestCase):
                 ocr_client_class.return_value.process_document.side_effect = (
                     RuntimeError("indisponível")
                 )
-                _run_document_processing(document_failed.id, self.tenant, None)
+                _run_pipeline(document_failed.id, self.tenant)
 
             def ids_for(**params) -> set[str]:
                 response = self.client.get(reverse("processes-dashboard"), params)
                 assert response.status_code == 200, response.json()
                 return {row["id"] for row in response.json()["results"]}
 
-            # document_failed stays Document.Status.RECEIVED (OCR failure
-            # doesn't transition it away from that) — "pending" and "fail"
-            # are not mutually exclusive by design, so it matches both.
-            assert ids_for(filter="pending") == {
-                str(self.document_no_history.id),
-                str(document_failed.id),
-            }
+            # A falha definitiva do OCR na fila leva document_failed a
+            # OCR_FAILED (AR-33), que não é "pending": só aparece em "fail".
+            assert ids_for(filter="pending") == {str(self.document_no_history.id)}
             assert ids_for(filter="completed") == {str(document_approved.id)}
             assert ids_for(filter="fail") == {str(document_failed.id)}
             assert ids_for(stage="register") == {str(self.document_no_history.id)}
@@ -389,7 +408,7 @@ class ProcessDashboardAPITests(TestCase):
                 ocr_client_class.return_value.process_document.side_effect = (
                     RuntimeError("indisponível")
                 )
-                _run_document_processing(document_failed.id, self.tenant, None)
+                _run_pipeline(document_failed.id, self.tenant)
 
             response = self.client.get(reverse("processes-dashboard"))
             assert response.status_code == 200
@@ -513,7 +532,7 @@ class ProcessDashboardAPITests(TestCase):
                     "confidence": 0.5,
                     "requires_human_validation": True,
                 }
-                _run_document_processing(document.id, self.tenant, None)
+                _run_pipeline(document.id, self.tenant)
 
             # Transição 1: "em fila" -> "aguardando validação" (ocr+extração
             # rodaram; a task mais recente é a extração).
@@ -684,7 +703,7 @@ class ProcessDashboardAPITests(TestCase):
                     "confidence": 0.87,
                     "requires_human_validation": True,
                 }
-                _run_document_processing(document.id, self.tenant, None)
+                _run_pipeline(document.id, self.tenant)
 
             response = self.client.get(reverse("document-pipeline", args=[document.id]))
             steps = {s["key"]: s for s in response.json()["steps"]}
@@ -742,29 +761,24 @@ class ProcessDashboardAPITests(TestCase):
         assert "validation_decision_id" not in step["executions"][0]["payload"]
 
     def test_retry_rejects_when_one_is_already_running_for_the_same_step(self) -> None:
-        """Regression: a slow retry (LLM extraction can take 30-90s+) that
-        the client gives up on and re-fires must not be allowed to stack a
-        second concurrent execution for the same document/step."""
-        from django.utils import timezone
+        """Regression: a slow retry that the client gives up on and re-fires
+        must not stack a second job for the same document (409 with the
+        active job, AR-31)."""
+        from jobqueue.services import enqueue
 
-        OrchestrationRun.objects.create(
-            run_id="already-running-ocr",
-            name="retry_ocr",
-            status=OrchestrationRun.Status.RUNNING,
-            started_at=timezone.now(),
-            document_id=self.document_no_history.id,
-        )
+        active, _ = enqueue(self.document_no_history, ProcessingJob.Step.OCR)
 
         response = self.client.post(
             reverse("document-retry-step", args=[self.document_no_history.id, "ocr"])
         )
 
         assert response.status_code == 409
+        assert response.json()["job_id"] == active.id
         assert (
-            TaskExecution.objects.filter(
-                orchestration_run__document_id=self.document_no_history.id
+            ProcessingJob.objects.filter(
+                document_id=self.document_no_history.id
             ).count()
-            == 0
+            == 1
         )
 
     def test_processes_endpoints_require_operations_access(self) -> None:
@@ -829,7 +843,7 @@ class ProcessDashboardAPITests(TestCase):
                 ocr_client_class.return_value.process_document.side_effect = (
                     RuntimeError("indisponível")
                 )
-                _run_document_processing(document_failed.id, self.tenant, None)
+                _run_pipeline(document_failed.id, self.tenant)
 
             response = self.client.get(reverse("processes-stats"))
             assert response.status_code == 200

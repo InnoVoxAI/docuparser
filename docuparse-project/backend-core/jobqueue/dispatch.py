@@ -38,9 +38,9 @@ from jobqueue.services import FORCE_KEY, RUN_NAME_KEY
 if TYPE_CHECKING:
     from jobqueue.worker import ClaimedJob
 
-# Mesmo nome do run aberto pelo pool em memória (processing_queue.py), para o
-# dashboard de processos ler os dois modos do mesmo jeito. O job pode trocá-lo
-# por `payload["run_name"]` (o retry de etapa usa `retry_<step>`, AR-31).
+# Nome do run que o dashboard de processos lê (o mesmo do antigo pool em
+# memória). O job pode trocá-lo por `payload["run_name"]` (o retry de etapa usa
+# `retry_<step>`, AR-31).
 DOCUMENT_RUN_NAME = "document_processing"
 
 STATUS_CHANGED_ERROR = "DocumentStatusChanged"

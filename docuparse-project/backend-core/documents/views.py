@@ -16,7 +16,7 @@ from docuparse_orchestrator.decorators import task
 from docuparse_storage import get_storage
 from erp_import.credentials import CredentialsError, save_superlogica_tokens
 from jobqueue.models import ProcessingJob
-from jobqueue.services import active_job, enqueue, queue_mode
+from jobqueue.services import active_job, enqueue
 from models.classifier import classify
 from rest_framework import status
 from rest_framework.decorators import (
@@ -54,7 +54,6 @@ from .services.erp_flow import erp_states_for, prepare_after_approval
 from .services.event_consumers import DuplicateDocumentError, consume_document_received
 from .services.langextract_client import LangExtractClient
 from .services.ocr_client import OCRClient
-from .services.ocr_processor import auto_extract_after_ocr, process_document_ocr
 from .services.process_dashboard import (
     ORDERING_FIELDS,
     PROCESS_FILTERS,
@@ -71,10 +70,6 @@ from .services.process_dashboard import (
     document_ids_with_error,
     enqueue_retry_step,
     last_status_change_by_document,
-    retry_step,
-)
-from .services.processing_queue import (
-    submit_document_processing,
 )
 
 
@@ -288,22 +283,17 @@ def document_received_event_view(request):
         )
 
     try:
-        if queue_mode():
-            # AR-31: o job de OCR e o documento entram no mesmo commit (o atomic
-            # do consume vira savepoint deste). Um evento repetido devolve o
-            # documento existente, e o enqueue devolve o job ativo sem duplicar.
-            with transaction.atomic():
-                document = consume_document_received(request.data)
-                if should_process(document):
-                    enqueue(
-                        document,
-                        ProcessingJob.Step.OCR,
-                        triggered_by="document.received",
-                    )
-        else:
+        # AR-31: o job de OCR e o documento entram no mesmo commit (o atomic
+        # do consume vira savepoint deste). Um evento repetido devolve o
+        # documento existente, e o enqueue devolve o job ativo sem duplicar.
+        with transaction.atomic():
             document = consume_document_received(request.data)
             if should_process(document):
-                submit_document_processing(document.id)
+                enqueue(
+                    document,
+                    ProcessingJob.Step.OCR,
+                    triggered_by="document.received",
+                )
     except DuplicateDocumentError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
     return Response(
@@ -360,60 +350,13 @@ def document_file_view(request, document_id):
     )
 
 
-def _auto_extract_ignoring_errors(document) -> None:
-    """auto_extract_after_ocr now raises on failure (needed by extraction_task's
-    retry/error tracking in the automatic pipeline) — manual OCR endpoints keep
-    the previous behavior of never failing the OCR response over extraction."""
-    try:
-        auto_extract_after_ocr(document)
-    except Exception:
-        pass
-
-
-@api_view(["POST"])
-def document_process_ocr_view(request, document_id):
-    auth_error = _internal_token_error(request)
-    if auth_error is not None:
-        return auth_error
-    try:
-        document = process_document_ocr(document_id)
-    except (FileNotFoundError, ValueError) as exc:
-        return Response(
-            {"detail": f"Arquivo original nao encontrado: {exc}"},
-            status=status.HTTP_404_NOT_FOUND,
-        )
-    except Exception as exc:
-        return Response(
-            {"detail": f"Falha no OCR: {exc}"}, status=status.HTTP_502_BAD_GATEWAY
-        )
-    _auto_extract_ignoring_errors(document)
-    return Response(DocumentDetailSerializer(document).data)
-
-
 @api_view(["POST"])
 def document_reprocess_ocr_view(request, document_id):
     auth_error = _internal_token_error(request)
     if auth_error is not None:
         return auth_error
     document = get_object_or_404(Document, id=document_id)
-    if queue_mode():
-        return _enqueue_reprocess_ocr(document)
-    if document.status == Document.Status.REJECTED:
-        document.transition_to(Document.Status.RECEIVED)
-    try:
-        document = process_document_ocr(document_id)
-    except (FileNotFoundError, ValueError) as exc:
-        return Response(
-            {"detail": f"Arquivo original nao encontrado: {exc}"},
-            status=status.HTTP_404_NOT_FOUND,
-        )
-    except Exception as exc:
-        return Response(
-            {"detail": f"Falha no reprocessamento OCR: {exc}"},
-            status=status.HTTP_502_BAD_GATEWAY,
-        )
-    _auto_extract_ignoring_errors(document)
-    return Response(DocumentDetailSerializer(document).data)
+    return _enqueue_reprocess_ocr(document)
 
 
 def _job_accepted(job: ProcessingJob) -> Response:
@@ -1031,12 +974,7 @@ def document_pipeline_view(request, document_id):
 def document_retry_step_view(request, document_id, step):
     get_object_or_404(Document, id=document_id)
     try:
-        if queue_mode():
-            job = enqueue_retry_step(
-                document_id, step, triggered_by=request.user.username
-            )
-            return _job_accepted(job)
-        result = retry_step(document_id, step, triggered_by=request.user.username)
+        job = enqueue_retry_step(document_id, step, triggered_by=request.user.username)
     except ValueError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except RetryAlreadyRunningError as exc:
@@ -1044,13 +982,4 @@ def document_retry_step_view(request, document_id, step):
         if exc.job_id is not None:
             body["job_id"] = exc.job_id
         return Response(body, status=status.HTTP_409_CONFLICT)
-    return Response(
-        {
-            "status": result.status,
-            "error": (
-                {"type": result.error.type, "message": result.error.message}
-                if result.error
-                else None
-            ),
-        }
-    )
+    return _job_accepted(job)

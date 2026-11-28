@@ -40,9 +40,10 @@
 - `consume_document_received` e `consume_erp_*` **são usados** (HTTP e em processo), apesar
   do nome "consumer".
 - Toda thread de fundo com ORM precisa de `close_old_connections()` no início,
-  `connection.close()` no fim e `logger.exception`. Use `_with_fresh_connection`.
-- Ao trocar para gunicorn (AR-04) antes da fila durável: **cada worker do gunicorn cria seu
-  próprio pool de processamento.** Use 1 worker com threads até a fase 2.
+  `connection.close()` no fim e `logger.exception` (o `_with_fresh_connection` saiu com o pool no
+  AR-34; o worker da fila faz isso no próprio loop).
+- Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
+  (padrão 2), e o processamento depende do processo `worker`.
 - A tag de imagem em hml e prod é a 0.0.15 (`main` @ `b497651d`), que **já** não tem os
   workers de eventos (conferido no AR-11). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
@@ -52,7 +53,7 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 18ª sessão)
+## Próxima sessão (estado em 2026-11-28, 19ª sessão)
 
 **Ritmo pedido pelo usuário:** uma AR-* por sessão, não uma fase inteira.
 
@@ -60,8 +61,31 @@ Já estão em `dev`: AR-01, AR-02, AR-03 (código, #73), AR-04 (imagem e compose
 AR-20, AR-21 (#77), AR-23 (#76), AR-24, AR-25, AR-26 (código do sweeper, #78), AR-27 (#79), AR-10 (código, #80), AR-11 (docs, #81; o k8s segue em
 `chore/docuparser-worker-flags-off` @ ac61b87, sem push), AR-12 (#82), AR-13 (#83), AR-14 (#84), AR-30 (#86),
 AR-32 (#87), AR-05 (código, #88), AR-70 (sed da tag no CI, #89), AR-31 (commit direto em `dev`,
-17ª sessão) e AR-33 (commit direto em `dev`, 18ª sessão).
+17ª sessão), AR-33 (commit direto em `dev`, 18ª sessão) e AR-34 (commit direto em `dev`, 19ª sessão).
 **A fase 1 está encerrada.**
+
+**AR-34 feito (19ª sessão)**, commitado direto em `dev`. Desenho aprovado com as seis
+recomendações. **A fila é o único modo**: saíram `processing_queue.py`, a flag
+`DOCUPARSE_PROCESSING_MODE`, o `retry_step` síncrono e o endpoint `process-ocr`. Detalhes em
+"Como ficou" no AR-34 do tasks.md e em `docs/TECHNICAL.md`, "Fila durável". O que o AR-35 precisa
+saber:
+- **Sem worker, nada processa.** O compose já tem `backend-core-worker` (feito no AR-34). No k8s, o
+  deployment do worker tem de subir **junto** com a tag que contém o AR-34: com ela, o web só
+  enfileira.
+- O reaper roda em cada worker (thread `jobqueue-reaper`), com `DOCUPARSE_JOB_LEASE_SECONDS=120` e
+  `DOCUPARSE_JOB_REAPER_INTERVAL=30` como padrões no código. Não precisa de ConfigMap, a não ser
+  para mudar os valores.
+- O backfill `enqueue_pending_documents [--tenant] [--dry-run] [--run-older-than-minutes 10]` roda
+  **à mão (ou num Job) depois do rollout**, e não no initContainer `release`. Primeiro com
+  `--dry-run`.
+- O CronJob do sweeper muda para `*/30` com `--older-than-minutes 60` (em
+  `chore/docuparser-sweep-cronjob` ou numa branch empilhada nela). O sweeper loga
+  `jobqueue_oldest_queued | minutes=X | count=N`.
+- O `entrypoint.sh` lê `GUNICORN_WORKERS` (padrão 2). Ponha na ConfigMap do web se quiser outro
+  valor.
+- O repo k8s não tem `DOCUPARSE_PROCESSING_*` (conferido): nada a remover.
+- Mudança visível: a falha definitiva de OCR leva o documento a OCR_FAILED na hora, e no dashboard
+  ele sai de "pending" e fica só em "fail". O span do worker não tem mais `Link` com a requisição.
 
 **AR-33 feito (18ª sessão)**, commitado direto em `dev`. Desenho aprovado com as cinco
 recomendações. Tudo vale só em `queue`, menos o duplicado por sha256, que vale nos dois modos.
@@ -241,10 +265,10 @@ agente faz o commit na branch, a partir de `dev`, e o usuário abre o PR. Ao fim
 entregar um prompt pronto para a próxima tarefa.
 
 Por onde continuar, em ordem:
-1. **AR-34** (recuperação por heartbeat, backfill `enqueue_pending_documents`, fim do pool e da
-   flag, gunicorn com mais de 1 worker e o CronJob do sweeper em 30 min), depois o AR-35, uma por
-   sessão, conforme o tasks.md. AR-30 a AR-33 já estão em `dev`. O deploy da fase 2 segue a ordem
-   do AR-35.
+1. **AR-35** (deployment `docuparser-core-worker` no k8s, CronJob do sweeper em `*/30`/60 min,
+   `GUNICORN_WORKERS` na ConfigMap, Job ou comando do backfill), depois o AR-36 (testes de ponta a
+   ponta), uma por sessão, conforme o tasks.md. AR-30 a AR-34 já estão em `dev`. O deploy da fase 2
+   segue a ordem do AR-35.
 2. **Deploy final em hml** (perguntar antes), quando o usuário disser que as modificações
    acabaram:
    a. gerar a tag a partir de `dev` (já com o AR-05, #88, e o AR-70, #89). Desde o AR-21, o push em main/staging só faz o build

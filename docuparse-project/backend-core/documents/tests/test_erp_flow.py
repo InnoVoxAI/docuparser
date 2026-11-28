@@ -18,7 +18,6 @@ from condominiums.tests.base import TenantAPITestCase
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
-from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from erp_export import payload
@@ -121,18 +120,16 @@ class ErpFlowTestCase(TenantAPITestCase):
         save_fake_tokens(config)
         return config
 
-    def run_inline(self):
-        """Faz o disparo em segundo plano rodar na hora, com sessões falsas no lugar do ERP."""
+    def run_inline(self, *, inline_dispatch: bool = True):
+        """Faz o envio, que iria para a fila (`erp_dispatch`), rodar na hora, com
+        sessões falsas no lugar do ERP. O caminho pela fila e pelo worker está em
+        `QueueModeTests`."""
 
-        def inline(event):
+        def inline(document, event):
             self.dispatched.append(event)
             consume_erp_integration_requested(event)
 
         patches = [
-            patch(
-                "documents.services.erp_publisher.submit_erp_dispatch",
-                side_effect=inline,
-            ),
             patch(
                 "erp_export.connector.SuperlogicaClient",
                 lambda app, acc, url: reader(self.read_session),
@@ -144,6 +141,13 @@ class ErpFlowTestCase(TenantAPITestCase):
                 ),
             ),
         ]
+        if inline_dispatch:
+            patches.append(
+                patch(
+                    "documents.services.erp_publisher._enqueue_erp_dispatch",
+                    side_effect=inline,
+                )
+            )
         for item in patches:
             item.start()
             self.addCleanup(item.stop)
@@ -486,9 +490,8 @@ class FailureAndRetryTests(ErpFlowTestCase):
         assert self.write_session.posts() == []
 
 
-@override_settings(DOCUPARSE_PROCESSING_MODE="queue")
 class QueueModeTests(ErpFlowTestCase):
-    """AR-31: em modo fila, o pedido ao ERP vira um job `erp_dispatch` na mesma
+    """AR-31: o pedido ao ERP vira um job `erp_dispatch` na mesma
     transação da transição, e quem envia é o worker."""
 
     def _erp_jobs(self):
@@ -500,8 +503,12 @@ class QueueModeTests(ErpFlowTestCase):
             )
         )
 
+    def run_inline(self, *, inline_dispatch: bool = False):
+        # Aqui o envio vai pela fila de verdade; só as sessões do ERP são falsas.
+        super().run_inline(inline_dispatch=inline_dispatch)
+
     def _run_worker_once(self):
-        worker = Worker(alive_file=None)
+        worker = Worker(alive_file=None, reaper_interval=None)
         job = worker.claim_next("host:1:test")
         assert job is not None
         outcome = worker.run_job(job, "host:1:test")

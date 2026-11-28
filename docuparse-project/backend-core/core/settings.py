@@ -13,7 +13,7 @@ for local_package_dir in (PROJECT_DIR / "contracts", PROJECT_DIR / "shared"):
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "django-insecure-test-key")
 
-from core.env import env_choice, env_flag  # noqa: E402
+from core.env import env_flag  # noqa: E402
 
 # AR-03: antes era `os.environ.get("DEBUG", True)`, que tratava a string "False"
 # como verdadeira. Sem a variável, DEBUG fica desligado.
@@ -206,8 +206,9 @@ else:
     }
 
 # Testa a conexão reaproveitada antes de usá-la numa requisição; descarta se o
-# Postgres reiniciou. Só vale para o ciclo HTTP — threads de fundo renovam a
-# conexão sozinhas (documents/services/processing_queue.py).
+# Postgres reiniciou. Só vale para o ciclo HTTP: o worker da fila durável
+# (jobqueue/worker.py) renova a conexão sozinho, com close_old_connections() a
+# cada claim, heartbeat e passada do reaper.
 DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -289,12 +290,6 @@ DOCUPARSE_AUTO_PROCESS_OCR = os.environ.get(
 DOCUPARSE_AUTO_PROCESS_EXTRACTION = os.environ.get(
     "DOCUPARSE_AUTO_PROCESS_EXTRACTION", "true"
 ).strip().lower() not in {"0", "false", "no"}
-# AR-31: `thread` mantém o pool em memória (processing_queue.py); `queue` grava
-# jobs na fila durável (jobqueue), executados pelo `manage.py run_worker`. Some
-# no AR-34, quando a fila vira o único modo.
-DOCUPARSE_PROCESSING_MODE = env_choice(
-    "DOCUPARSE_PROCESSING_MODE", {"thread", "queue"}, default="thread"
-)
 
 # Sem uma config explícita, loggers fora da árvore 'django' (documents.*) não têm
 # handler e caem no lastResort do Python, que descarta INFO e emite só WARNING+.

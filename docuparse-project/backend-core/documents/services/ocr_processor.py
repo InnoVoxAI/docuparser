@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import threading
 import time
 from io import BytesIO
 
@@ -23,34 +22,14 @@ from documents.services.service_errors import TransientServiceError
 
 logger = logging.getLogger(__name__)
 
-# Etapa corrente por thread. process_document_ocr roda numa thread do
-# ThreadPoolExecutor e toda exceção vira um único `processing_queue_failed`;
-# guardar a etapa aqui deixa o chamador anexar `last_step=` à linha do erro sem
-# precisar correlacionar com as linhas `step=` acima. threading.local isola cada
-# thread; process_document_ocr reseta no início (as threads do pool são reusadas).
-_progress = threading.local()
-
-
-def current_step() -> str:
-    """Última etapa alcançada por process_document_ocr nesta thread."""
-    return getattr(_progress, "step", "not_started")
-
-
-def reset_step() -> None:
-    """Volta a etapa desta thread para "not_started". Chamado no início de cada
-    tarefa do pool, para uma falha antes do OCR (ex.: banco fora do ar ao abrir
-    o run) não herdar a etapa da tarefa anterior desta thread."""
-    _progress.step = "not_started"
-
 
 def _log_step(step: str, document_id, tenant_slug: str, schema: str, **fields) -> None:
     """Marca uma etapa do pipeline de OCR.
 
-    A última etapa logada antes de um `processing_queue_failed` diz qual
-    dependência caiu (storage de leitura, backend-ocr, storage de escrita). Os
+    A última etapa logada antes de um `jobqueue_step_error` ou de um job que
+    falhou diz qual dependência caiu (storage de leitura, backend-ocr, storage de escrita). Os
     valores saem com ``repr()`` porque é o que expõe aspas/espaços vindos de env.
     """
-    _progress.step = step
     detail = " | ".join(f"{key}={value!r}" for key, value in fields.items())
     logger.info(
         "ocr_processor: step=%s | document_id=%s | tenant=%s | schema=%s | %s",
@@ -85,10 +64,6 @@ def process_document_ocr(
     levanta `DocumentStatusChanged` e não grava nada no documento."""
     from django.db import connection as _conn
 
-    # Reset antes de qualquer trabalho: se a exceção vier daqui (ex.: documento
-    # inexistente, tenant/schema errado) o last_step reflete esta execução, não a
-    # anterior desta thread reusada do pool.
-    _progress.step = "load_document"
     document = Document.objects.get(id=document_id)
     if not tenant_slug:
         # Fallback: derive from schema name when called directly (e.g. tests, management commands)
@@ -189,15 +164,6 @@ def _ocr_task_body(
         "document_type": document.document_type,
         "raw_text_uri": document.raw_text_uri,
     }
-
-
-# Wrapper decorado usado pelo orquestrador (processing_queue.py) — retry +
-# tracing + persistência em cima da mesma lógica de `process_document_ocr`,
-# que continua chamável diretamente (sem retry) pelos endpoints de
-# reprocessamento manual em views.py. Só repete TransientServiceError (AR-27):
-# cada tentativa chama de novo o OCR pago, então erro permanente, storage e
-# banco encerram na primeira tentativa.
-ocr_task = task("ocr", retry_on=(TransientServiceError,))(_ocr_task_body)
 
 
 def _record_extraction(document: Document, state: str, **details) -> None:
@@ -376,21 +342,14 @@ def _extraction_task_body(document_id, *, guard_from=None) -> dict:
     return payload
 
 
-# Wrapper decorado usado pelo orquestrador (processing_queue.py) — mesma
-# lógica de `auto_extract_after_ocr`, com retry + tracing + persistência. Mesma
-# regra do ocr_task: só repete TransientServiceError (a chamada ao LLM é paga).
-extraction_task = task("extraction", retry_on=(TransientServiceError,))(
-    _extraction_task_body
-)
-
-
-# Variantes para a fila durável (jobqueue, AR-32): mesma lógica, mas com
+# Tasks da fila durável (jobqueue, AR-32): retry + tracing + persistência em
+# cima da lógica de `process_document_ocr` / `auto_extract_after_ocr`, com
 # max_attempts=1, porque quem repete é a fila (reagendando por `run_after`), não
-# o tenacity. O `retry_on` continua declarado só para marcar o erro como
-# `retryable` no TaskResult, que é o que o worker lê para reagendar ou falhar.
-# Com a trava do AR-33: a gravação final só acontece se o status ainda estiver
-# em `*_JOB_EXPECTED_FROM`. O modo thread e os endpoints síncronos seguem sem
-# trava.
+# o tenacity. O `retry_on` declara só TransientServiceError (AR-27: a chamada é
+# paga) e marca o erro como `retryable` no TaskResult, que é o que o worker lê
+# para reagendar ou falhar. Com a trava do AR-33: a gravação final só acontece
+# se o status ainda estiver em `*_JOB_EXPECTED_FROM`. O langextract manual
+# (views.py) segue síncrono e sem trava.
 def _ocr_job_body(document_id, tenant_slug: str | None = None) -> dict:
     return _ocr_task_body(
         document_id, tenant_slug=tenant_slug, guard_from=OCR_JOB_EXPECTED_FROM
@@ -412,9 +371,9 @@ extraction_job_task = task(
 def run_langextract_for_document(document_id, schema_config_id) -> dict:
     """On-demand LLM extraction for a chosen SchemaConfig.
 
-    Runs off the HTTP request path (see processing_queue.submit_document_langextract):
-    the LLM call can take many seconds, and awaiting it inline holds the connection open
-    long enough for the production gateway to return a 502 (without CORS headers).
+    Not called by any route today: the manual langextract endpoint (views.py) calls
+    the LangExtractClient directly, synchronously. Kept for its tests and as the
+    building block if the manual extraction ever moves to the queue.
     """
     document = Document.objects.get(id=document_id)
     schema_config = SchemaConfig.objects.get(id=schema_config_id)

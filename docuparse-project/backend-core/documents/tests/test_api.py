@@ -42,6 +42,22 @@ def _jwt_for(user, tenant) -> str:
     return str(token.access_token)
 
 
+def _process_ocr(document_id):
+    """OCR + extração automática, como o antigo endpoint `process-ocr`.
+    Devolve um objeto com `status_code` e `json()` para manter as asserções."""
+    from documents.serializers import DocumentDetailSerializer
+    from documents.services.ocr_processor import (
+        auto_extract_after_ocr,
+        process_document_ocr,
+    )
+
+    document = process_document_ocr(document_id)
+    auto_extract_after_ocr(document)
+    document.refresh_from_db()
+    data = DocumentDetailSerializer(document).data
+    return SimpleNamespace(status_code=200, json=lambda: data)
+
+
 class DocumentsAPITests(TestCase):
     def setUp(self) -> None:
         self.client = APIClient()
@@ -129,37 +145,40 @@ class DocumentsAPITests(TestCase):
         from datetime import datetime, timezone
         from uuid import uuid4
 
+        from jobqueue.models import ProcessingJob
+
         document_id = uuid4()
-        with patch("documents.views.submit_document_processing") as start_thread:
-            response = self.client.post(
-                reverse("document-received-event"),
-                {
-                    "event_id": str(uuid4()),
-                    "event_type": "document.received",
-                    "event_version": "v1",
-                    "occurred_at": datetime.now(timezone.utc).isoformat(),
-                    "tenant_id": self.tenant.slug,
-                    "document_id": str(document_id),
-                    "correlation_id": str(uuid4()),
-                    "source": "backend-com",
-                    "data": {
-                        "channel": "manual",
-                        "received_at": datetime.now(timezone.utc).isoformat(),
-                        "sender": "operator@example.test",
-                        "file": {
-                            "uri": "local://documents/tenant-demo/new-auto/original",
-                            "content_type": "application/pdf",
-                            "filename": "new-auto.pdf",
-                            "size_bytes": 123,
-                        },
-                        "metadata": {},
+        response = self.client.post(
+            reverse("document-received-event"),
+            {
+                "event_id": str(uuid4()),
+                "event_type": "document.received",
+                "event_version": "v1",
+                "occurred_at": datetime.now(timezone.utc).isoformat(),
+                "tenant_id": self.tenant.slug,
+                "document_id": str(document_id),
+                "correlation_id": str(uuid4()),
+                "source": "backend-com",
+                "data": {
+                    "channel": "manual",
+                    "received_at": datetime.now(timezone.utc).isoformat(),
+                    "sender": "operator@example.test",
+                    "file": {
+                        "uri": "local://documents/tenant-demo/new-auto/original",
+                        "content_type": "application/pdf",
+                        "filename": "new-auto.pdf",
+                        "size_bytes": 123,
                     },
+                    "metadata": {},
                 },
-                format="json",
-            )
+            },
+            format="json",
+        )
 
         assert response.status_code == 201
-        start_thread.assert_called_once_with(document_id)
+        job = ProcessingJob.objects.get(document_id=document_id)
+        assert job.step == ProcessingJob.Step.OCR
+        assert job.status == ProcessingJob.Status.QUEUED
 
     def test_document_file_endpoint_serves_original_file(self) -> None:
         # feature 009: o endpoint passou a exigir JWT do usuário com permissão
@@ -183,8 +202,9 @@ class DocumentsAPITests(TestCase):
         assert response.status_code == 200
         assert b"".join(response.streaming_content) == b"%PDF original"
 
-    def test_process_ocr_endpoint_without_schema_stores_raw_text_only(self) -> None:
-        """No LayoutConfig/SchemaConfig matches this document, so OCR completes
+    def test_process_ocr_without_schema_stores_raw_text_only(self) -> None:
+        """O endpoint `process-ocr` saiu no AR-34; o teste chama o serviço que o
+        job de OCR usa. No LayoutConfig/SchemaConfig matches this document, so OCR completes
         (raw text stored) but auto_extract_after_ocr() has nothing to extract
         with and leaves the document at OCR_COMPLETED without an ExtractionResult.
         """
@@ -206,9 +226,7 @@ class DocumentsAPITests(TestCase):
                     "engine_used": "mock",
                 }
 
-                response = self.client.post(
-                    reverse("document-process-ocr", args=[self.document.id])
-                )
+                response = _process_ocr(self.document.id)
 
         self.document.refresh_from_db()
         assert response.status_code == 200
@@ -224,8 +242,9 @@ class DocumentsAPITests(TestCase):
             "classification_engine_preprocessing_hints": {},
         }
 
-    def test_process_ocr_endpoint_auto_extracts_with_matching_layout(self) -> None:
-        """document.layout resolves a LayoutConfig -> SchemaConfig (highest
+    def test_process_ocr_auto_extracts_with_matching_layout(self) -> None:
+        """Serviço do job de OCR (o endpoint `process-ocr` saiu no AR-34).
+        document.layout resolves a LayoutConfig -> SchemaConfig (highest
         priority in _resolve_schema_for_extraction), so auto_extract_after_ocr()
         runs LangExtract and creates the ExtractionResult synchronously."""
         schema = SchemaConfig.objects.create(
@@ -265,9 +284,7 @@ class DocumentsAPITests(TestCase):
                     "requires_human_validation": False,
                 }
 
-                response = self.client.post(
-                    reverse("document-process-ocr", args=[self.document.id])
-                )
+                response = _process_ocr(self.document.id)
 
         self.document.refresh_from_db()
         extraction = self.document.extraction_result
@@ -276,61 +293,6 @@ class DocumentsAPITests(TestCase):
         assert extraction.schema_id == "boleto"
         assert extraction.fields == {"valor": "R$ 123,45"}
         assert extraction.confidence == 0.82
-
-    def test_reprocess_ocr_endpoint_replaces_existing_extraction_result(self) -> None:
-        schema = SchemaConfig.objects.create(
-            schema_id="boleto", version="v1", definition={"fields": ["valor"]}
-        )
-        LayoutConfig.objects.create(
-            layout="boleto_padrao", document_type="", schema_config=schema
-        )
-        self.document.layout = "boleto_padrao"
-        self.document.save(update_fields=["layout"])
-        ExtractionResult.objects.create(
-            document=self.document,
-            schema_id="boleto",
-            schema_version="v1",
-            fields={"valor": "antigo"},
-            confidence=0.1,
-            requires_human_validation=True,
-        )
-        with (
-            tempfile.TemporaryDirectory() as storage_dir,
-            patch.dict(os.environ, {"DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir}),
-            self.settings(DOCUPARSE_LOCAL_STORAGE_DIR=storage_dir),
-        ):
-            stored = LocalStorage(storage_dir).put_bytes(
-                document_original_key(self.tenant.slug, str(self.document.id)),
-                b"%PDF original",
-            )
-            self.document.file_uri = stored.uri
-            self.document.save(update_fields=["file_uri"])
-            with (
-                patch("documents.services.ocr_processor.OCRClient") as client_class,
-                patch(
-                    "documents.services.ocr_processor.LangExtractClient"
-                ) as langextract_class,
-            ):
-                client_class.return_value.process_document.return_value = {
-                    "raw_text": "valor novo",
-                    "document_type": "digital_pdf",
-                    "engine_used": "docling",
-                }
-                langextract_class.return_value.extract_with_schema.return_value = {
-                    "fields": {"valor": "novo"},
-                    "confidence": 0.77,
-                    "requires_human_validation": False,
-                }
-
-                response = self.client.post(
-                    reverse("document-reprocess-ocr", args=[self.document.id])
-                )
-
-        self.document.refresh_from_db()
-        assert response.status_code == 200
-        assert self.document.extraction_result.fields == {"valor": "novo"}
-        assert self.document.extraction_result.confidence == 0.77
-        assert response.json()["full_transcription"] == "valor novo"
 
     def test_delete_document_endpoint_removes_database_row_and_preserves_storage(
         self,

@@ -1,6 +1,6 @@
 [project]
 name = "docuparser"
-version = "0.0.16"
+version = "0.0.17"
 description = "DocuParser: guarda a versão da imagem, lida pelo CI (ci.yaml)"
 readme = "README.md"
 requires-python = ">=3.13"

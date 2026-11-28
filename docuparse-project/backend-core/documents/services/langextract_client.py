@@ -31,4 +31,5 @@ class LangExtractClient:
             "document_type": document_type,
             "schema_definition": schema_definition,
         }
-        return request_json(SERVICE_NAME, "POST", url, json=payload, timeout=120)
+        timeout = getattr(settings, "DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS", 300)
+        return request_json(SERVICE_NAME, "POST", url, json=payload, timeout=timeout)

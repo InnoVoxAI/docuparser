@@ -1,6 +1,8 @@
 import { X } from 'lucide-react'
 import { useBodyScrollLock } from '../../../shared/hooks'
+import { describeStepError } from '../../../shared/utils'
 import type { ProcessPipeline, StepExecution } from '../types'
+import { RetryExtractionButton } from './RetryExtractionButton'
 
 function formatDateTime(value: string): string {
     return new Date(value).toLocaleString('pt-BR')
@@ -19,6 +21,12 @@ function collectLogs(pipeline: ProcessPipeline): LogRow[] {
         }
     }
     return rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
+}
+
+/** A extração terminou em erro e o backend aceita repeti-la (AR-39). */
+function extractionCanRetry(pipeline: ProcessPipeline): boolean {
+    const extraction = pipeline.steps.find((step) => step.key === 'extraction')
+    return Boolean(extraction && extraction.status === 'ERROR' && extraction.retryable)
 }
 
 /** Popup só-leitura com o histórico técnico da Ingestão — aberto ao clicar na
@@ -84,10 +92,18 @@ export function IngestionLogsModal({ pipeline, onClose }: { pipeline: ProcessPip
                                     </span>
                                 </div>
                                 {log.error_message ? (
-                                    <pre className="mt-2 overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-xs text-zinc-50">
-                                        {log.error_type ? `${log.error_type}: ` : ''}
-                                        {log.error_message}
-                                    </pre>
+                                    <>
+                                        <p className="mt-1 text-sm text-red-800">
+                                            {describeStepError(log.error_type, log.error_message)}
+                                        </p>
+                                        <details className="mt-2 text-xs text-zinc-600">
+                                            <summary className="cursor-pointer">Detalhes técnicos</summary>
+                                            <pre className="mt-2 overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-xs text-zinc-50">
+                                                {log.error_type ? `${log.error_type}: ` : ''}
+                                                {log.error_message}
+                                            </pre>
+                                        </details>
+                                    </>
                                 ) : (
                                     <p className="mt-1 text-xs text-zinc-500">Concluída sem erros.</p>
                                 )}
@@ -95,6 +111,8 @@ export function IngestionLogsModal({ pipeline, onClose }: { pipeline: ProcessPip
                         ))}
                     </ul>
                 )}
+
+                {extractionCanRetry(pipeline) ? <RetryExtractionButton documentId={pipeline.document_id} /> : null}
             </div>
         </div>
     )

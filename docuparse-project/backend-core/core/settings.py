@@ -241,6 +241,12 @@ BACKEND_OCR_URL = os.environ.get("BACKEND_OCR_URL", "http://127.0.0.1:8080")
 LANGEXTRACT_SERVICE_URL = os.environ.get(
     "LANGEXTRACT_SERVICE_URL", "http://127.0.0.1:8091"
 )
+# Read timeout (s) da chamada ao langextract-service. A chamada ao LLM pode passar de
+# 120 s (AR-39); o ReadTimeout é permanente (chamada paga), então o prazo tem de cobrir
+# a chamada mais lenta. Fica abaixo do drain do worker (330 s).
+DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS = int(
+    os.environ.get("DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS") or "300"
+)
 # Janela, em horas, em que uma nota fiscal e um boleto recebidos são candidatos a
 # formar o mesmo pagamento (ver documents/services/payment_matching.py).
 PAYMENT_MATCH_WINDOW_HOURS = int(os.environ.get("PAYMENT_MATCH_WINDOW_HOURS", "72"))

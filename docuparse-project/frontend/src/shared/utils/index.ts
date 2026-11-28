@@ -1,4 +1,4 @@
-export { asApiError, readError } from './errorMessages'
+export { asApiError, describeStepError, readError } from './errorMessages'
 export type { ApiError } from './errorMessages'
 export { formatDate } from './formatDate'
 export { navPath, validationDrawerPath, VALIDATION_DRAWER_PARAM } from './navPath'

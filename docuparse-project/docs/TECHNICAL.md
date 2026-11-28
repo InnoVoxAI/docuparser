@@ -1163,6 +1163,7 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo de visão para OCR |
 | `OPENROUTER_FALLBACK_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo fallback |
 | `OCR_MAX_SCANNED_PAGES` | `30` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37) |
+| `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 
 ### Admin

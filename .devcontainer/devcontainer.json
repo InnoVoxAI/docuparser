@@ -13,8 +13,11 @@
 
   "mounts": [
     "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached",
-    "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,consistency=cached"
+    "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,consistency=cached",
+    "source=${localEnv:HOME}/.claude-devcontainers/docuparser,target=/home/vscode/.claude,type=bind,consistency=cached"
   ],
+
+  "initializeCommand": "mkdir -p \"$HOME/.claude-devcontainers/docuparser\"",
 
   "customizations": {
     "vscode": {

@@ -52,7 +52,39 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 24ª sessão)
+## Próxima sessão (estado em 2026-11-30, 25ª sessão)
+
+**AR-60 e AR-61 feitos (25ª sessão)**, commits direto em `dev`, com o desenho aprovado na 24ª.
+Nada foi para o cluster, e a versão continua 0.0.17 no código (o bump para 0.0.18 vem depois do
+AR-63 e do AR-64, antes do deploy).
+- `fe8503e1b` **AR-60 (com):** retry do aviso ao core só para as falhas rápidas (conexão
+  recusada/resetada, DNS, HTTP 502/503/504), até 3 tentativas com esperas de 0,5 s e 1,5 s e o
+  mesmo payload. Timeout e 4xx não repetem. Se a última tentativa der `timeout`/`failed`, o com
+  grava `documents/{slug}/{id}/pending-core-sync.json`. Se a gravação falhar, sai um ERROR
+  `document_pending_core_sync_marker_failed`, e o upload responde como antes.
+- **AR-61 (core):** `ingest_document_received` (`documents/services/document_received.py`) é o
+  corpo da view `document-received`; comando `replay_pending_ingest`; `reconcile_storage`
+  storage-to-db só em `documents/{slug do tenant atual}/`, e objeto com marcador nunca é órfão.
+- **k8s:** commit `f2f6110` na branch `chore/docuparser-replay-pending` (a partir de
+  `origin/main`, **sem push**): `apps/docuparser/{hml,prod}/docuparser-core/replay-pending-cronjob.yaml`,
+  `*/10`, `--older-than-minutes 5`, mesmo molde do sweeper, mais `docuparser-events-config` (como
+  o pod web). **Mergear só depois do push de `dev` e do build da 0.0.18**: a 0.0.17 não tem o
+  comando, e o sed do CI troca a tag de todos os YAMLs de `docuparser-core/`.
+- Testes: com 58 (`uv run --frozen pytest -q`), shared 81, core `test_replay_pending_ingest` (8)
+  e `test_document_delete_cleanup` (8, 3 novos) ok; jobqueue `test_enqueue` ok. Suíte documents +
+  jobqueue: 422 passed (11 min).
+- No smoke da 0.0.18: derrubar o core por um instante (ou apontar o com para uma URL errada) num
+  upload e conferir o marcador no MinIO, `document_received_core_sync_failed ... attempt=3/3` no
+  com e, depois de 5 a 15 min, o documento criado pelo CronJob (`replay_pending_ingest_marker
+  ... outcome=imported`).
+
+**Próximo passo: AR-63** (remover o `_auth` morto do backend-com, A5). Propor o desenho antes de
+implementar. Depois AR-64. Seguem valendo as decisões abaixo (smoke de prod só no deploy da
+0.0.18, uma sessão por AR).
+
+---
+
+## Estado anterior (24ª sessão), mantido como histórico
 
 **0.0.17 no ar em hml e prod** (promovida pelo usuário; `origin/main` = `18ce17b0e`, CI Bot com
 "Updating the image tag: 0.0.17" nas pastas `hml/` e `prod/`). **Smoke só em hml** (relatório do

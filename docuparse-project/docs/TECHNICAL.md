@@ -351,6 +351,10 @@ python manage.py run_worker [--concurrency 2] [--poll-interval 2] [--steps ocr,e
                                       # Worker da fila durável (ver "Fila durável" abaixo)
 python manage.py enqueue_pending_documents [--tenant <slug>] [--dry-run] [--run-older-than-minutes 10]
                                       # Enfileira o que ficou fora da fila (rodar depois do rollout)
+python manage.py replay_pending_ingest [--older-than-minutes 5] [--tenant <slug>] [--dry-run]
+                                      # Cria os documentos cujo aviso do com ao core falhou (ver abaixo)
+python manage.py tenant_command reconcile_storage --schema=tenant_<slug> [--direction ...] [--delete-orphans]
+                                      # Banco ↔ storage de UM tenant (storage-to-db lista só documents/<slug>/)
 ```
 
 ### Processamento em segundo plano e conexão com o banco
@@ -402,6 +406,33 @@ em todos os YAMLs da pasta do serviço, então a do CronJob acompanha a do deplo
 
 O limite precisa ser maior que o tempo normal de um documento na fila mais o tempo de
 processamento.
+
+**Replay das pendências do com (AR-60/AR-61).** Quando o aviso do backend-com ao core termina
+em `timeout` ou `failed`, o com grava `documents/{slug}/{id}/pending-core-sync.json` ao lado do
+original (payload do evento, `tenant_slug`, `skip_auto_process`, último status, erro,
+tentativas e horário). O comando `replay_pending_ingest`, para cada tenant ativo (ou só
+`--tenant`), lista `documents/{slug}/`, pega os marcadores com mais de `--older-than-minutes`
+(padrão 5, pelo `created_at` do marcador) e, no `tenant_context`:
+
+- `Document` já existe (o core criou e a resposta se perdeu) → apaga só o marcador;
+- não existe → `ingest_document_received` (`documents/services/document_received.py`, o mesmo
+  corpo do handler `document-received`: documento e job de OCR na mesma transação, respeitando
+  `skip_auto_process` e `DOCUPARSE_AUTO_PROCESS_OCR`) e apaga o marcador;
+- duplicado → apaga o original e o marcador (mesmo efeito do 409 no upload).
+
+Um marcador ilegível fica no storage, vai para o log como ERROR e faz o comando sair com
+código 1. `--dry-run` só lista. Logs: `replay_pending_ingest_marker` por marcador,
+`replay_pending_ingest` por tenant com mudança e `replay_pending_ingest_summary` no fim. No k3s,
+roda no CronJob `docuparser-core-replay-pending` a cada 10 min, em hml e prod
+(`apps/docuparser/{hml,prod}/docuparser-core/replay-pending-cronjob.yaml`, mesmo molde do
+sweeper e com o `docuparser-events-config` do pod web).
+
+O `reconcile_storage` (direção `storage-to-db`) olha só `documents/{slug do tenant atual}/`,
+porque consulta o banco do schema atual: antes listava `documents/` inteiro, e o
+`--delete-orphans` apagaria os originais dos outros tenants. Fora do schema de um tenant, essa
+direção recusa rodar (use `tenant_command ... --schema=tenant_<slug>`), e um `--prefix` fora
+de `documents/{slug}/` é recusado. Objeto de um documento com marcador de pendência nunca é
+órfão: aparece como "aguardam replay_pending_ingest".
 
 ### Fila durável (`jobqueue`, fase 2 da revisão de arquitetura)
 
@@ -590,7 +621,7 @@ marca os documentos presos.
 
 Após receber um documento, o `backend-com` publica um `document.received` via HTTP POST para `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
 
-Esse aviso ao core é síncrono e vem antes do publish no barramento (AR-66). O timeout é `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s; antes eram 2 s fixos, AR-68). O campo `core_sync_status` da resposta vale:
+Esse aviso ao core é síncrono e vem antes do publish no barramento (AR-66). O timeout é `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s; antes eram 2 s fixos, AR-68). Desde o AR-60, as falhas rápidas (conexão recusada/resetada, DNS, HTTP 502/503/504) são repetidas até 3 tentativas, com esperas de 0,5 s e 1,5 s, sempre com o mesmo payload (o core é idempotente pelo `event_id`). Timeout e 4xx não repetem. Cada log de falha traz `attempt=N/3`. O campo `core_sync_status` da resposta vale:
 
 | Valor | Significado | Log |
 |---|---|---|
@@ -600,6 +631,8 @@ Esse aviso ao core é síncrono e vem antes do publish no barramento (AR-66). O 
 | `disabled` | `BACKEND_CORE_DOCUMENT_RECEIVED_URL` vazio | — |
 
 Um 409 do core (duplicado) vira 409 para quem chamou, sem evento e sem original no storage. O erro vai no texto do log: sem formatter próprio, o `extra` não aparece.
+
+Se a última tentativa terminar em `timeout` ou `failed`, o com grava o marcador `documents/{slug}/{id}/pending-core-sync.json` (WARNING `document_pending_core_sync_marker_written`), e o `replay_pending_ingest` do core cria o documento depois (ver "Replay das pendências do com" no backend-core). Se a gravação do marcador falhar, sai um ERROR `document_pending_core_sync_marker_failed`, e o upload responde como antes.
 
 ---
 

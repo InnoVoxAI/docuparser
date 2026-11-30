@@ -602,7 +602,8 @@ comportamento.
   de pendência quando falhar.
 - **AR-61** Conferir se o `reconcile_storage` encontra arquivo sem `Document` e o importa.
   Se não, implementar. Agendar via CronJob.
-  Desenho aprovado pelo usuário (24ª sessão, 2026-11-30, com as recomendações), ainda não implementado:
+  Desenho aprovado pelo usuário (24ª sessão, 2026-11-30, com as recomendações). **Implementado na 25ª
+  sessão** (AR-60 `fe8503e1b`, AR-61 em `dev`; k8s em `chore/docuparser-replay-pending`, sem push):
   - **AR-60 (com):** retry imediato só para falhas rápidas (conexão recusada/resetada, DNS,
     HTTP 502/503/504): até 3 tentativas, esperas de 0,5 s e 1,5 s, mesmo payload (o core é
     idempotente pelo `event_id`). Timeout (15 s, AR-68) e 4xx não repetem; 409 segue duplicado.

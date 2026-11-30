@@ -2,19 +2,23 @@ from __future__ import annotations
 
 import logging
 
+from docuparse_observability import configure_service_logging
 from docuparse_observability.tracing import configure_tracing, is_telemetry_enabled
 from domain.llm_extractor import LLMExtractionError, extract_with_llm
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from starlette.concurrency import run_in_threadpool
 
+from api.internal_auth import log_internal_token_config, require_internal_token
 from api.schemas import ExtractRequest, ExtractResponse
 
+configure_service_logging()
 logger = logging.getLogger(__name__)
 
 configure_tracing("langextract-service")
+log_internal_token_config("langextract-service")
 if is_telemetry_enabled():
     HTTPXClientInstrumentor().instrument()
 
@@ -73,7 +77,11 @@ async def readiness_check():
     return {"status": "ready", "service": "docuparse-langextract-service"}
 
 
-@app.post("/api/v1/extract", response_model=ExtractResponse)
+@app.post(
+    "/api/v1/extract",
+    response_model=ExtractResponse,
+    dependencies=[Depends(require_internal_token)],  # AR-64
+)
 async def extract_endpoint(request: ExtractRequest) -> ExtractResponse:
     # extract_with_llm faz chamadas HTTP bloqueantes ao LLM: roda no threadpool
     # para não parar o event loop (senão /health e /ready param de responder e a
@@ -83,6 +91,7 @@ async def extract_endpoint(request: ExtractRequest) -> ExtractResponse:
         request.raw_text,
         request.schema_definition,
         tenant_id=str(request.metadata.get("tenant_id", "unknown")),
+        document_id=str(request.metadata.get("document_id", "unknown")),
     )
 
     return ExtractResponse(

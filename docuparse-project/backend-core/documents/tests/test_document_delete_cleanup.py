@@ -11,7 +11,9 @@ import uuid
 from io import StringIO
 from unittest import mock
 
+import pytest
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection
 from django.test import TestCase, override_settings
 from docuparse_storage import get_storage
@@ -153,7 +155,9 @@ class ReconcileStorageCommandTests(TestCase):
             storage = get_storage()
             # document_id é UUID (nenhum Document com esse id existe → órfão)
             orphan_id = "11111111-1111-1111-1111-111111111111"
-            orphan = storage.put_bytes(f"documents/t/{orphan_id}/original", b"x")
+            orphan = storage.put_bytes(
+                f"documents/{self.tenant.slug}/{orphan_id}/original", b"x"
+            )
             assert storage.exists(orphan.uri) is True
 
             out = StringIO()
@@ -187,3 +191,74 @@ class ReconcileStorageCommandTests(TestCase):
             out = StringIO()
             call_command("reconcile_storage", stdout=out)
             assert "Consistente" in out.getvalue()
+
+    def _local_storage_env(self, storage_dir):
+        return mock.patch.dict(
+            os.environ,
+            {
+                "DOCUPARSE_STORAGE_BACKEND": "local",
+                "DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir,
+            },
+        )
+
+    def test_other_tenants_objects_are_never_orphans(self) -> None:
+        """AR-61: o banco consultado é o do tenant atual; os objetos de outro
+        tenant ficam fora da listagem (antes viravam órfãos e o --delete-orphans
+        apagaria os originais deles)."""
+        with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            self._local_storage_env(storage_dir),
+        ):
+            storage = get_storage()
+            other = storage.put_bytes(
+                f"documents/outro-tenant/{uuid.uuid4()}/original", b"x"
+            )
+            out = StringIO()
+            call_command(
+                "reconcile_storage",
+                "--direction",
+                "storage-to-db",
+                "--delete-orphans",
+                stdout=out,
+            )
+            assert "Objetos órfãos (storage → banco): 0" in out.getvalue()
+            assert storage.exists(other.uri) is True
+
+    def test_object_with_pending_marker_is_never_orphan(self) -> None:
+        """AR-61: upload cujo aviso ao core falhou espera o replay_pending_ingest."""
+        with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            self._local_storage_env(storage_dir),
+        ):
+            storage = get_storage()
+            base = f"documents/{self.tenant.slug}/{uuid.uuid4()}"
+            original = storage.put_bytes(f"{base}/original", b"x")
+            marker = storage.put_bytes(f"{base}/pending-core-sync.json", b"{}")
+            out = StringIO()
+            call_command(
+                "reconcile_storage",
+                "--direction",
+                "storage-to-db",
+                "--delete-orphans",
+                stdout=out,
+            )
+            output = out.getvalue()
+            assert "Objetos órfãos (storage → banco): 0" in output
+            assert "marcador de pendência" in output
+            assert storage.exists(original.uri) is True
+            assert storage.exists(marker.uri) is True
+
+    def test_prefix_outside_the_current_tenant_is_refused(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            self._local_storage_env(storage_dir),
+            pytest.raises(CommandError, match="--prefix"),
+        ):
+            call_command(
+                "reconcile_storage",
+                "--direction",
+                "storage-to-db",
+                "--prefix",
+                "documents/",
+                stdout=StringIO(),
+            )

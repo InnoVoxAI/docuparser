@@ -351,6 +351,10 @@ python manage.py run_worker [--concurrency 2] [--poll-interval 2] [--steps ocr,e
                                       # Worker da fila durável (ver "Fila durável" abaixo)
 python manage.py enqueue_pending_documents [--tenant <slug>] [--dry-run] [--run-older-than-minutes 10]
                                       # Enfileira o que ficou fora da fila (rodar depois do rollout)
+python manage.py replay_pending_ingest [--older-than-minutes 5] [--tenant <slug>] [--dry-run]
+                                      # Cria os documentos cujo aviso do com ao core falhou (ver abaixo)
+python manage.py tenant_command reconcile_storage --schema=tenant_<slug> [--direction ...] [--delete-orphans]
+                                      # Banco ↔ storage de UM tenant (storage-to-db lista só documents/<slug>/)
 ```
 
 ### Processamento em segundo plano e conexão com o banco
@@ -402,6 +406,33 @@ em todos os YAMLs da pasta do serviço, então a do CronJob acompanha a do deplo
 
 O limite precisa ser maior que o tempo normal de um documento na fila mais o tempo de
 processamento.
+
+**Replay das pendências do com (AR-60/AR-61).** Quando o aviso do backend-com ao core termina
+em `timeout` ou `failed`, o com grava `documents/{slug}/{id}/pending-core-sync.json` ao lado do
+original (payload do evento, `tenant_slug`, `skip_auto_process`, último status, erro,
+tentativas e horário). O comando `replay_pending_ingest`, para cada tenant ativo (ou só
+`--tenant`), lista `documents/{slug}/`, pega os marcadores com mais de `--older-than-minutes`
+(padrão 5, pelo `created_at` do marcador) e, no `tenant_context`:
+
+- `Document` já existe (o core criou e a resposta se perdeu) → apaga só o marcador;
+- não existe → `ingest_document_received` (`documents/services/document_received.py`, o mesmo
+  corpo do handler `document-received`: documento e job de OCR na mesma transação, respeitando
+  `skip_auto_process` e `DOCUPARSE_AUTO_PROCESS_OCR`) e apaga o marcador;
+- duplicado → apaga o original e o marcador (mesmo efeito do 409 no upload).
+
+Um marcador ilegível fica no storage, vai para o log como ERROR e faz o comando sair com
+código 1. `--dry-run` só lista. Logs: `replay_pending_ingest_marker` por marcador,
+`replay_pending_ingest` por tenant com mudança e `replay_pending_ingest_summary` no fim. No k3s,
+roda no CronJob `docuparser-core-replay-pending` a cada 10 min, em hml e prod
+(`apps/docuparser/{hml,prod}/docuparser-core/replay-pending-cronjob.yaml`, mesmo molde do
+sweeper e com o `docuparser-events-config` do pod web).
+
+O `reconcile_storage` (direção `storage-to-db`) olha só `documents/{slug do tenant atual}/`,
+porque consulta o banco do schema atual: antes listava `documents/` inteiro, e o
+`--delete-orphans` apagaria os originais dos outros tenants. Fora do schema de um tenant, essa
+direção recusa rodar (use `tenant_command ... --schema=tenant_<slug>`), e um `--prefix` fora
+de `documents/{slug}/` é recusado. Objeto de um documento com marcador de pendência nunca é
+órfão: aparece como "aguardam replay_pending_ingest".
 
 ### Fila durável (`jobqueue`, fase 2 da revisão de arquitetura)
 
@@ -588,7 +619,22 @@ marca os documentos presos.
 | `POST` | `/api/v1/whatsapp/poll` | Polling WhatsApp manual |
 | `GET` | `/health` | Health check |
 
+**Autenticação das rotas.** `documents/manual`, `email/poll` e `whatsapp/poll` passam por `_authenticate_caller`, que aceita o token interno (`DOCUPARSE_INTERNAL_SERVICE_TOKEN`, comparado com `hmac.compare_digest`) ou o JWT do usuário emitido pelo core (assinatura verificada com `SECRET_KEY`/`JWT_ALGORITHM`, `token_type=access`). Sem o token interno configurado, a rota fica aberta (dev/local). Um token só com a forma de JWT (três segmentos) não basta: o validador antigo que aceitava isso (`_auth`, nunca ligado a uma rota) saiu no AR-63. `email/webhook` e `whatsapp/webhook` validam a própria assinatura (`X-Docuparse-Signature`, comparado com `DOCUPARSE_EMAIL_WEBHOOK_TOKEN`/`DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN`). `/health` e `/ready` são abertos. **`email/messages` não tem autenticação** e nenhum código o chama (o polling IMAP processa os anexos no mesmo processo). Está registrado como AR-93 e vai ser tratado no plano próprio da ingestão por e-mail.
+
 Após receber um documento, o `backend-com` publica um `document.received` via HTTP POST para `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
+
+Esse aviso ao core é síncrono e vem antes do publish no barramento (AR-66). O timeout é `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s; antes eram 2 s fixos, AR-68). Desde o AR-60, as falhas rápidas (conexão recusada/resetada, DNS, HTTP 502/503/504) são repetidas até 3 tentativas, com esperas de 0,5 s e 1,5 s, sempre com o mesmo payload (o core é idempotente pelo `event_id`). Timeout e 4xx não repetem. Cada log de falha traz `attempt=N/3`. O campo `core_sync_status` da resposta vale:
+
+| Valor | Significado | Log |
+|---|---|---|
+| `synced:<status>` | O core respondeu 2xx | INFO `document_received_core_synced` com `elapsed_ms` |
+| `timeout` | O com parou de esperar; **o core pode ter criado o documento** | WARNING `document_received_core_sync_timeout` |
+| `failed` | Erro HTTP (exceto 409) ou de rede | WARNING `document_received_core_sync_failed` com `http_status`, `error_type` e `error` |
+| `disabled` | `BACKEND_CORE_DOCUMENT_RECEIVED_URL` vazio | — |
+
+Um 409 do core (duplicado) vira 409 para quem chamou, sem evento e sem original no storage. O erro vai no texto do log: sem formatter próprio, o `extra` não aparece.
+
+Se a última tentativa terminar em `timeout` ou `failed`, o com grava o marcador `documents/{slug}/{id}/pending-core-sync.json` (WARNING `document_pending_core_sync_marker_written`), e o `replay_pending_ingest` do core cria o documento depois (ver "Replay das pendências do com" no backend-core). Se a gravação do marcador falhar, sai um ERROR `document_pending_core_sync_marker_failed`, e o upload responde como antes.
 
 ---
 
@@ -600,6 +646,23 @@ Após receber um documento, o `backend-com` publica um `document.received` via H
 |---|---|
 | Framework | FastAPI 0.115.0 |
 | Porta | 8080 |
+
+### Autenticação (AR-64)
+
+Só o backend-core chama o backend-ocr e o langextract-service (pod web: lista de motores e extração manual; worker: OCR e extração da fila). As rotas de negócio (`POST /api/v1/process` e `GET /api/v1/engines` no backend-ocr, `POST /api/v1/extract` no langextract) exigem `Authorization: Bearer <DOCUPARSE_INTERNAL_SERVICE_TOKEN>`. O core manda o header em todas as chamadas (`documents/services/service_errors.py:internal_service_headers`). As regras ficam em `shared/docuparse_auth/internal_token.py` (comparação com `hmac.compare_digest`) e cada serviço tem a dependência FastAPI em `api/internal_auth.py`:
+
+| Situação | Resposta |
+|---|---|
+| Bearer correto | passa |
+| Bearer errado | 401, em qualquer modo |
+| Sem header, `DOCUPARSE_INTERNAL_TOKEN_MODE=enforce` (padrão) | 401 |
+| Sem header, `DOCUPARSE_INTERNAL_TOKEN_MODE=warn` | passa e loga WARNING `internal_token_missing path=...` |
+| Token não configurado fora de dev | 503 e ERROR `internal_token_not_configured` (mais um ERROR no startup) |
+| Token não configurado com `DEPLOYMENT_ENVIRONMENT` dev/local/test | aberto |
+
+`/health`, `/ready` (probes) e `/` ficam abertos. O 401 vira `PermanentServiceError` no core, e o documento falha sem retry. Por isso, num rollout em que o core antigo ainda chama sem o token, e numa rotação do token, use `warn` e volte para `enforce` depois que os `internal_token_missing` pararem. A troca na ConfigMap só vale depois de um `kubectl rollout restart` do ocr e do langextract.
+
+No k8s, a NetworkPolicy `docuparser-ocr-ingress`/`docuparser-langextract-ingress` (`apps/docuparser/{hml,prod}/network-policy.yaml`) só deixa entrar os pods `app=docuparser-core` e `app=docuparser-core-worker` (AR-74, metade interna). Core e com ainda não têm policy (AR-74b).
 
 ### Engines de OCR disponíveis
 
@@ -650,6 +713,8 @@ latência por página observada nos logs (`OpenRouter page_N: X chars`).
 | Framework | FastAPI 0.115.0 |
 | Porta | 8091 |
 | LLM padrão | `deepseek/deepseek-chat-v3-0324:free` (via OpenRouter) |
+
+`POST /api/v1/extract` exige o token interno, com as mesmas regras do backend-ocr (ver "Autenticação (AR-64)" na seção do backend-ocr). `/health` e `/ready` ficam abertos.
 
 ### Endpoints
 
@@ -1080,6 +1145,8 @@ O Collector aplica `tailsamplingprocessor` (`otel-collector-config.yaml`) com du
 
 `log_event()` (`shared/docuparse_observability/__init__.py`) anexa automaticamente `trace_id`/`span_id` do span ativo, quando existir, permitindo saltar de um log de erro para o trace completo no Jaeger.
 
+O backend-com e o langextract-service chamam `configure_service_logging()` (mesmo módulo) no import do `api/app.py`: põe um handler no root com o formato do backend-ocr (`asctime - name - levelname - message`) e o nível de `DOCUPARSE_LOG_LEVEL` (padrão `INFO`). Antes do AR-68 eles não configuravam logging: o uvicorn só configura os loggers dele, então o INFO da aplicação sumia e o WARNING saía pelo handler de último recurso do Python, sem o `extra`. O core manda `metadata.tenant_id` (o schema do tenant, mesmo valor do `tenant=` do worker) e `metadata.document_id` no `POST /api/v1/extract`, e o langextract os põe nos seus logs. Os valores extraídos (`fields_produced`) só aparecem em `DEBUG`, porque são dados do documento.
+
 ### Variáveis de ambiente
 
 | Variável | Onde é usada | Descrição |
@@ -1087,7 +1154,7 @@ O Collector aplica `tailsamplingprocessor` (`otel-collector-config.yaml`) com du
 | `USE_TELEMETRY` | Todos os serviços (exceto `otel-collector`) | Liga/desliga o tracing (`configure_tracing()` e as instrumentações de biblioteca). Padrão `false` — só ativa exportação/instrumentação quando setada como `true`/`1`/`yes`/`on`. Permite rodar sem um Collector disponível (ex.: servidores onde ele ainda não foi instalado). O `docker-compose.yml` local seta `true` por padrão, já que sobe o `otel-collector` junto |
 | `OTEL_SERVICE_NAME` | Todos os serviços | Nome do serviço no atributo de resource `service.name` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Todos os serviços | Endpoint do Collector (padrão `http://otel-collector:4317`) |
-| `DEPLOYMENT_ENVIRONMENT` | Todos os serviços | Popula `deployment.environment` (dev/staging/production). No backend-core, `development`/`dev`/`local`/`test` também libera os endpoints internos sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN`. Ausente conta como produção |
+| `DEPLOYMENT_ENVIRONMENT` | Todos os serviços | Popula `deployment.environment` (dev/staging/production). No backend-core, no backend-ocr e no langextract, `development`/`dev`/`local`/`test` também libera os endpoints internos sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN`. Ausente conta como produção |
 | `OTEL_TAIL_SAMPLING_PERCENTAGE` | `otel-collector` | % de traces sem erro retidos pelo tail sampling (padrão `100`) |
 
 Ver `docs/specs/020-opentelemetry-tracing/quickstart.md` para o passo a passo completo de validação local (subir o stack, disparar uma requisição, localizar o trace no Jaeger, validar resiliência e ausência de dados sensíveis).
@@ -1163,6 +1230,7 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo de visão para OCR |
 | `OPENROUTER_FALLBACK_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo fallback |
 | `OCR_MAX_SCANNED_PAGES` | `30` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37) |
+| `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` | `15` | Timeout do aviso síncrono do backend-com ao core (`BACKEND_CORE_DOCUMENT_RECEIVED_URL`). Estourou: `core_sync_status=timeout`, e o core pode ter criado o documento (AR-68) |
 | `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 
@@ -1216,7 +1284,8 @@ envio se perder, a próxima tentativa acha a despesa no ERP e marca como enviada
 
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `DOCUPARSE_INTERNAL_SERVICE_TOKEN` | — | Token Bearer para comunicação entre serviços. Obrigatório fora de dev: sem ele, os endpoints internos recusam chamadas anônimas com 503 (usuário com JWT continua passando) e o boot registra um erro. Só fica aberto quando `DEPLOYMENT_ENVIRONMENT` é `development`, `dev`, `local` ou `test` |
+| `DOCUPARSE_INTERNAL_SERVICE_TOKEN` | — | Token Bearer para comunicação entre serviços (com → core, core → backend-ocr e langextract). Obrigatório fora de dev: sem ele, os endpoints internos recusam chamadas anônimas com 503 (usuário com JWT continua passando) e o boot registra um erro. Só fica aberto quando `DEPLOYMENT_ENVIRONMENT` é `development`, `dev`, `local` ou `test` |
+| `DOCUPARSE_INTERNAL_TOKEN_MODE` | `enforce` | backend-ocr e langextract (AR-64). `enforce` recusa (401) chamada sem o token. `warn` aceita sem header e loga `internal_token_missing`. Bearer errado é sempre 401. Use `warn` só no rollout e na rotação do token |
 | `DOCUPARSE_EMAIL_WEBHOOK_TOKEN` | — | Token para validar webhooks de e-mail |
 | `DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN` | — | Token para validar webhooks WhatsApp |
 

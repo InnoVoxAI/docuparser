@@ -74,6 +74,7 @@ def extract_with_llm(
     schema_definition: dict[str, Any],
     *,
     tenant_id: str = "unknown",
+    document_id: str = "unknown",
     confidence_threshold: float = 0.75,
 ) -> ExtractedDocument:
     """Extract fields from raw_text using an LLM guided by schema_definition.
@@ -94,9 +95,11 @@ def extract_with_llm(
 
     if not field_names:
         logger.warning(
-            "langextract.llm_extractor.no_fields_defined | schema_id=%s tenant=%s",
+            "langextract.llm_extractor.no_fields_defined | schema_id=%s tenant=%s "
+            "document_id=%s",
             schema_id,
             tenant_id,
+            document_id,
         )
         return ExtractedDocument(
             schema_id=schema_id,
@@ -115,18 +118,20 @@ def extract_with_llm(
         extracted_fields = _parse_llm_response(raw_response, field_names)
         logger.info(
             "langextract.llm_extractor.llm_call_success | schema_id=%s tenant=%s "
-            "fields_returned=%d",
+            "document_id=%s fields_returned=%d",
             schema_id,
             tenant_id,
+            document_id,
             len(extracted_fields),
         )
     except Exception as exc:
         transient = isinstance(exc, LLMExtractionError) and exc.transient
         logger.error(
             "langextract.llm_extractor.llm_call_failed | schema_id=%s tenant=%s "
-            "transient=%s error=%s",
+            "document_id=%s transient=%s error=%s",
             schema_id,
             tenant_id,
+            document_id,
             transient,
             exc,
         )
@@ -141,11 +146,13 @@ def extract_with_llm(
         if val is None:
             extracted_fields[name] = {"value": EXTRACTION_NOT_FOUND, "confidence": 0.0}
 
-    # Log the full list of extracted fields for observability
-    logger.info(
-        "langextract.llm_extractor.fields_produced | schema_id=%s tenant=%s | %s",
+    # Valores extraídos são dados do documento: só em DEBUG (AR-68 ligou o INFO).
+    logger.debug(
+        "langextract.llm_extractor.fields_produced | schema_id=%s tenant=%s "
+        "document_id=%s | %s",
         schema_id,
         tenant_id,
+        document_id,
         {k: v for k, v in extracted_fields.items()},
     )
 

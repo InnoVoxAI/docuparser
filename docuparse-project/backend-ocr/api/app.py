@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from docuparse_observability.tracing import configure_tracing, is_telemetry_enabled
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -49,6 +49,10 @@ configure_tracing("backend-ocr")
 
 from domain.engine_resolver import ENGINE_DEFAULTS  # noqa: E402
 
+from api.internal_auth import (  # noqa: E402
+    log_internal_token_config,
+    require_internal_token,
+)
 from api.routes.document import router as document_router  # noqa: E402
 
 # Configurar logging
@@ -67,6 +71,7 @@ def _csv_env(name: str, default: str) -> list[str]:
 async def lifespan(app: FastAPI):
     """Gerenciamento do ciclo de vida da aplicação."""
     logger.info("Iniciando DocuParse OCR Backend...")
+    log_internal_token_config("backend-ocr")
     yield
     logger.info("Finalizando DocuParse OCR Backend...")
 
@@ -92,8 +97,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Registrar routers
-app.include_router(document_router, prefix="/api/v1", tags=["documents"])
+# Registrar routers. Token interno nas rotas de negócio (AR-64); /health, /ready
+# e / ficam abertos.
+app.include_router(
+    document_router,
+    prefix="/api/v1",
+    tags=["documents"],
+    dependencies=[Depends(require_internal_token)],
+)
 
 
 # Health check endpoint

@@ -50,9 +50,10 @@ from .serializers import (
     ValidationDecisionSerializer,
 )
 from .services import field_versioning
+from .services.document_received import ingest_document_received
 from .services.erp_flow import erp_states_for, prepare_after_approval
-from .services.event_consumers import DuplicateDocumentError, consume_document_received
-from .services.langextract_client import LangExtractClient
+from .services.event_consumers import DuplicateDocumentError
+from .services.langextract_client import LangExtractClient, extraction_metadata
 from .services.ocr_client import OCRClient
 from .services.process_dashboard import (
     ORDERING_FIELDS,
@@ -274,26 +275,10 @@ def document_received_event_view(request):
         "true",
         "yes",
     )
-
-    def should_process(document) -> bool:
-        return (
-            settings.DOCUPARSE_AUTO_PROCESS_OCR
-            and not document.raw_text_uri
-            and not skip_auto
-        )
-
     try:
-        # AR-31: o job de OCR e o documento entram no mesmo commit (o atomic
-        # do consume vira savepoint deste). Um evento repetido devolve o
-        # documento existente, e o enqueue devolve o job ativo sem duplicar.
-        with transaction.atomic():
-            document = consume_document_received(request.data)
-            if should_process(document):
-                enqueue(
-                    document,
-                    ProcessingJob.Step.OCR,
-                    triggered_by="document.received",
-                )
+        # O corpo vive em `ingest_document_received`, que o replay das pendências
+        # do com (`replay_pending_ingest`, AR-61) também usa.
+        document = ingest_document_received(request.data, skip_auto_process=skip_auto)
     except DuplicateDocumentError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
     return Response(
@@ -684,6 +669,7 @@ def document_langextract_view(request, document_id):
             schema_definition=definition,
             layout=document.layout or "generic",
             document_type=str(document.content_type or "unknown"),
+            metadata=extraction_metadata(document),
         )
     except Exception as exc:
         return Response(

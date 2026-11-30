@@ -4,10 +4,12 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
+from django.db import connection
 from docuparse_storage import get_storage
 
 from documents.models import Document
+from documents.services.document_received import is_pending_marker_key
 
 # Prefixo canônico das keys de documento: documents/{tenant}/{document_id}/...
 DOCUMENT_KEY_PREFIX = "documents/"
@@ -19,6 +21,8 @@ class ReconcileReport:
     dangling_refs: list[dict] = field(default_factory=list)
     # storage → banco: objetos cujo document_id não existe mais no banco
     orphan_objects: list[str] = field(default_factory=list)
+    # objetos de upload com marcador de pendência do com (AR-61): nunca órfãos
+    pending_objects: list[str] = field(default_factory=list)
     deleted_objects: list[str] = field(default_factory=list)
     checked_documents: int = 0
     checked_objects: int = 0
@@ -41,8 +45,9 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--prefix",
-            default=DOCUMENT_KEY_PREFIX,
-            help="Prefixo das keys a listar em storage-to-db (default: documents/).",
+            default=None,
+            help="Prefixo das keys a listar em storage-to-db. Precisa ficar dentro "
+            "de documents/{slug do tenant atual}/ (o default).",
         )
         parser.add_argument(
             "--delete-orphans",
@@ -72,7 +77,7 @@ class Command(BaseCommand):
             self._check_storage_to_db(
                 storage,
                 report,
-                prefix=options["prefix"],
+                prefix=self._tenant_prefix(options["prefix"]),
                 delete=options["delete_orphans"],
             )
 
@@ -115,14 +120,58 @@ class Command(BaseCommand):
 
     # -- storage → banco ---------------------------------------------------
 
+    @staticmethod
+    def _tenant_prefix(requested: str | None) -> str:
+        """`documents/{slug}/` do tenant atual.
+
+        O banco consultado é o schema atual, então listar `documents/` inteiro
+        trataria os documentos dos outros tenants como órfãos (e o
+        `--delete-orphans` apagaria os originais deles).
+        """
+        from tenants.models import Tenant
+
+        slug = getattr(connection.tenant, "slug", None)
+        if not slug:
+            slug = (
+                Tenant.objects.filter(schema_name=connection.schema_name)
+                .values_list("slug", flat=True)
+                .first()
+            )
+        if not slug:
+            raise CommandError(
+                "storage-to-db precisa rodar no schema de um tenant "
+                f"(schema atual: {connection.schema_name}). Use "
+                "`manage.py tenant_command reconcile_storage --schema=tenant_<slug>`."
+            )
+        tenant_prefix = f"{DOCUMENT_KEY_PREFIX}{slug}/"
+        if requested is None:
+            return tenant_prefix
+        if not requested.startswith(tenant_prefix):
+            raise CommandError(
+                f"--prefix precisa começar com {tenant_prefix} (tenant atual)."
+            )
+        return requested
+
     def _check_storage_to_db(
         self, storage, report: ReconcileReport, *, prefix: str, delete: bool
     ) -> None:
-        for key in storage.iter_keys(prefix):
+        keys = list(storage.iter_keys(prefix))
+        # Upload cujo aviso ao core falhou (AR-60): o documento ainda vai ser
+        # criado pelo `replay_pending_ingest`, então nada dele é órfão.
+        pending_ids = {
+            self._document_id_from_key(key)
+            for key in keys
+            if is_pending_marker_key(key)
+        }
+        pending_ids.discard(None)
+        for key in keys:
             report.checked_objects += 1
             document_id = self._document_id_from_key(key)
             if document_id is None:
                 continue  # key fora do padrão documents/{tenant}/{id}/... — ignora
+            if document_id in pending_ids:
+                report.pending_objects.append(key)
+                continue
             if Document.objects.filter(id=document_id).exists():
                 continue
             report.orphan_objects.append(key)
@@ -177,6 +226,14 @@ class Command(BaseCommand):
         for key in report.orphan_objects:
             marker = "removido" if key in report.deleted_objects else "sem dono"
             self.stdout.write(f"  {key} ({marker})")
+
+        if report.pending_objects:
+            self.stdout.write(
+                f"Objetos com marcador de pendência (aguardam replay_pending_ingest): "
+                f"{len(report.pending_objects)}"
+            )
+            for key in report.pending_objects:
+                self.stdout.write(f"  {key}")
 
         if report.errors:
             self.stdout.write(self.style.ERROR(f"Erros: {len(report.errors)}"))

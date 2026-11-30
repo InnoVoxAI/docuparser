@@ -44,8 +44,7 @@
   AR-34; o worker da fila faz isso no próprio loop).
 - Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
   (padrão 2), e o processamento depende do processo `worker`.
-- A tag de imagem em hml e prod é a 0.0.15 (`main` @ `b497651d`), que **já** não tem os
-  workers de eventos (conferido no AR-11). Não há tags git: compare o commit do CI Bot no repo
+- A tag de imagem em hml e prod é a 0.0.17 (`main` @ `18ce17b0e`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
 - Os testes do backend-com **falham com 401 quando rodados pelo `run_script.sh`**: o `.env`
   injeta credenciais que ativam a autenticação. Rode-os com `uv run --frozen --all-extras
@@ -53,7 +52,177 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 23ª sessão)
+## Próxima sessão (estado em 2026-11-30, 27ª sessão)
+
+**AR-64 feito (27ª sessão)**, commit `e879a7aea` direto em `dev`, com o desenho aprovado na
+mesma sessão. Nada foi para o cluster, e a versão segue 0.0.17 no código. **Próximo passo: bump
+para 0.0.18 e deploy** (cada push, merge, restart ou `kubectl` com confirmação do usuário),
+depois o smoke de prod de todas as ARs.
+
+O que mudou:
+- `shared/docuparse_auth/internal_token.py`: `check_internal_bearer` com as regras do AR-02 e
+  `hmac.compare_digest`. O core e o com **não** migraram para ele.
+- backend-ocr (`/api/v1/process`, `/api/v1/engines`) e langextract (`/api/v1/extract`) exigem
+  `Bearer DOCUPARSE_INTERNAL_SERVICE_TOKEN` (`api/internal_auth.py` em cada um). `/health`,
+  `/ready` e `/` ficam abertos.
+- Token ausente fora de dev → 503 (mais um ERROR no startup). Bearer errado → 401 sempre. Sem
+  header: 401 em `enforce` (padrão), passa com WARNING `internal_token_missing` em `warn`
+  (`DOCUPARSE_INTERNAL_TOKEN_MODE`).
+- O core manda o header nas três chamadas (`service_errors.internal_service_headers`). Sem o header,
+  o OCR novo responderia 401, que vira `PermanentServiceError` (documento falha sem retry). É por
+  isso que o rollout começa em `warn`: o worker 0.0.17 drena por até 360 s chamando sem token, e
+  o ArgoCD não garante a ordem entre o core e o ocr.
+- Secret sem mudança: o ocr e o langextract já recebem o token via `envFrom: docuparser-secrets`, e
+  o k8s não define `DEPLOYMENT_ENVIRONMENT` (conta como prod, então falha fechado).
+- Testes: shared 101, ocr 43 + 3 skipped, langextract 20, core 15 (clientes e tracing) + 117 (testes
+  que tocam os clientes).
+- Achado A8/AR-94: o com abre sem token em qualquer ambiente. Baixa prioridade, fica para depois.
+
+Repo k8s (todas a partir de `origin/main` = `0bc9ab3`, **sem push**):
+| Branch | Commit | Conteúdo |
+|---|---|---|
+| `chore/docuparser-replay-pending` | `f2f6110` | CronJob do replay (AR-61), já existia |
+| `chore/docuparser-ocr-auth-warn` | `d98ede4` | ConfigMap hml+prod: `DOCUPARSE_INTERNAL_TOKEN_MODE: "warn"` |
+| `chore/docuparser-ocr-auth-enforce` | `34c1edd` | sobre a warn: `"enforce"` |
+| `chore/docuparser-ocr-netpol-hml` | `b2eb625` | `apps/docuparser/hml/network-policy.yaml` |
+| `chore/docuparser-ocr-netpol-prod` | `2b91dbb` | `apps/docuparser/prod/network-policy.yaml` |
+
+NetworkPolicy: só pods `app In (docuparser-core, docuparser-core-worker)` entram no ocr (8080) e no
+langextract (8091). Core e com ficam para o AR-74b (traefik em `kube-system`,
+`app.kubernetes.io/name=traefik`). **Não confirmado:** se o k3s roda sem
+`--disable-network-policy` (com o controlador desligado a policy não faz nada) e se as probes do
+kubelet passam (o kube-router costuma liberar o tráfego do próprio nó).
+
+### Plano de deploy da 0.0.18
+1. Bump `version` para 0.0.18 no `pyproject.toml` e no `uv.lock` da raiz, commit em `dev`.
+2. Push de `dev` e Backend CI verde.
+3. Push e merge no repo k8s **antes** do build, um por vez: `chore/docuparser-ocr-auth-warn` (a
+   0.0.17 ignora a chave; a ConfigMap tem que estar em `warn` antes do ocr 0.0.18 subir) e
+   `chore/docuparser-replay-pending` (o CronJob falha com a 0.0.17 até o sed do CI trocar a tag,
+   como no AR-35). Conferir no ArgoCD que a ConfigMap tem `warn`.
+4. PR `dev` → `staging`, CI inteiro (hml recebe a 0.0.18). Em hml:
+   - pods Ready em 0.0.18;
+   - `internal_token_missing` nos logs do ocr e do langextract só enquanto o worker velho drena, e
+     depois nenhum;
+   - um upload chega a VALIDATION_PENDING, e `/api/ocr/engines` responde;
+   - o CronJob do replay roda.
+5. PR `staging` → `main`, CI inteiro (prod recebe a 0.0.18). As mesmas checagens em prod.
+6. Merge de `chore/docuparser-ocr-auth-enforce` (vale para hml e prod, mas só tem efeito depois do
+   restart). `kubectl rollout restart deploy/docuparser-ocr deploy/docuparser-langextract`, primeiro
+   em `docuparser-hml`, depois em `docuparser`. Em cada um: upload processa, e nenhum 401 nos
+   logs do core e do worker. Rollback: voltar a ConfigMap para `warn` e reiniciar.
+7. Merge de `chore/docuparser-ocr-netpol-hml`. Conferir:
+   - o ocr e o langextract seguem Ready (probes);
+   - um upload processa;
+   - teste negativo: do pod do com, uma chamada ao `/health` do ocr deve dar timeout. Se responder,
+     o controlador de policy está desligado: anotar e seguir.
+
+   Depois disso, `chore/docuparser-ocr-netpol-prod`, com as mesmas checagens. Rollback: reverter o
+   merge (ou `kubectl delete networkpolicy`).
+8. Smoke de prod de todas as ARs (68, 60, 61, 63, 64), incluindo o roteiro do AR-60/61 da 25ª
+   sessão.
+
+---
+
+## Estado anterior (26ª sessão), mantido como histórico
+
+**AR-63 feito (26ª sessão)**, commit `63291951f` direto em `dev`, com o desenho aprovado na
+mesma sessão. Nada foi para o cluster; versão segue 0.0.17 no código (bump para 0.0.18 depois
+do AR-64, antes do deploy). O CronJob do replay continua em `chore/docuparser-replay-pending`
+no repo k8s (`f2f6110`, sem push).
+- Saíram do `backend-com/api/app.py`: `_bearer`, `_auth`, `_validate_internal_service_token`
+  (aceitava qualquer token com 3 segmentos) e os imports `Security`, `HTTPBearer`,
+  `HTTPAuthorizationCredentials`. Nenhuma rota os usava; comportamento igual.
+- Teste novo em `test_manual_upload_accepts_user_jwt_and_rejects_invalid`: `Bearer aaa.bbb.ccc`
+  → 401. com: 58 passed (`uv run --frozen pytest -q`).
+- k8s/ConfigMap/secrets sem mudança: `DOCUPARSE_INTERNAL_SERVICE_TOKEN`, `SECRET_KEY` e
+  `JWT_ALGORITHM` seguem em uso por `_authenticate_caller` e pelas chamadas de saída.
+- **Achado novo A7 / AR-93:** `POST /api/v1/email/messages` não tem autenticação, o ingress do com
+  publica `/` e nenhum código chama a rota. **Decisão do usuário: fica fora desta revisão.** A
+  ingestão por e-mail está só em parte implementada e vai ganhar um plano novo e separado. Não
+  mexer nela nas ARs restantes.
+
+**Próximo passo: AR-64** (autenticação por token interno nas rotas do backend-ocr, A3, mais
+NetworkPolicy, AR-74). Propor o desenho antes de implementar. Depois: bump para 0.0.18, push e
+deploy (cada passo com confirmação do usuário), e o smoke de prod.
+
+---
+
+## Estado anterior (25ª sessão), mantido como histórico
+
+
+**AR-60 e AR-61 feitos (25ª sessão)**, commits direto em `dev`, com o desenho aprovado na 24ª.
+Nada foi para o cluster, e a versão continua 0.0.17 no código (o bump para 0.0.18 vem depois do
+AR-63 e do AR-64, antes do deploy).
+- `fe8503e1b` **AR-60 (com):** retry do aviso ao core só para as falhas rápidas (conexão
+  recusada/resetada, DNS, HTTP 502/503/504), até 3 tentativas com esperas de 0,5 s e 1,5 s e o
+  mesmo payload. Timeout e 4xx não repetem. Se a última tentativa der `timeout`/`failed`, o com
+  grava `documents/{slug}/{id}/pending-core-sync.json`. Se a gravação falhar, sai um ERROR
+  `document_pending_core_sync_marker_failed`, e o upload responde como antes.
+- **AR-61 (core):** `ingest_document_received` (`documents/services/document_received.py`) é o
+  corpo da view `document-received`; comando `replay_pending_ingest`; `reconcile_storage`
+  storage-to-db só em `documents/{slug do tenant atual}/`, e objeto com marcador nunca é órfão.
+- **k8s:** commit `f2f6110` na branch `chore/docuparser-replay-pending` (a partir de
+  `origin/main`, **sem push**): `apps/docuparser/{hml,prod}/docuparser-core/replay-pending-cronjob.yaml`,
+  `*/10`, `--older-than-minutes 5`, mesmo molde do sweeper, mais `docuparser-events-config` (como
+  o pod web). **Mergear só depois do push de `dev` e do build da 0.0.18**: a 0.0.17 não tem o
+  comando, e o sed do CI troca a tag de todos os YAMLs de `docuparser-core/`.
+- Testes: com 58 (`uv run --frozen pytest -q`), shared 81, core `test_replay_pending_ingest` (8)
+  e `test_document_delete_cleanup` (8, 3 novos) ok; jobqueue `test_enqueue` ok. Suíte documents +
+  jobqueue: 422 passed (11 min).
+- No smoke da 0.0.18: derrubar o core por um instante (ou apontar o com para uma URL errada) num
+  upload e conferir o marcador no MinIO, `document_received_core_sync_failed ... attempt=3/3` no
+  com e, depois de 5 a 15 min, o documento criado pelo CronJob (`replay_pending_ingest_marker
+  ... outcome=imported`).
+
+Próximo passo na época: AR-63 (feito na 26ª).
+
+---
+
+## Estado anterior (24ª sessão), mantido como histórico
+
+**0.0.17 no ar em hml e prod** (promovida pelo usuário; `origin/main` = `18ce17b0e`, CI Bot com
+"Updating the image tag: 0.0.17" nas pastas `hml/` e `prod/`). **Smoke só em hml** (relatório do
+Claude do host, doc "Smoke DocuParser 0.0.17 — hml"): pods e imagens ok; 31 páginas → 422, job
+`failed` 1/5, OCR_FAILED, sem restart; "Tentar extração de novo" → 202 e job `done` em 60 s;
+duplicado → 409, XLEN 159 → 159; drain de 111 s sem `thread_dead`; job 7 `failed` 5/5
+(`TransientServiceError`). Durações: OCR digital 0,4 s; extração 55–60 s; OCR escaneado de 7
+páginas 113 s (pico 708Mi); 23 páginas: o core desistiu aos 300 s, o OCR terminou em 383 s
+(pico 961Mi, 63% do limit). **Falta smoke de prod** (pods/imagens, upload até
+VALIDATION_PENDING, duplicado).
+
+Achados do smoke registrados como **AR-88..92** no `work_in_progress.md` (timeout do core <
+OCR de escaneado acima de ~17 páginas; 429 do OpenRouter sem retry por página; extração `done`
+sem schema; UX do modal de retry; classificador). A chave HMAC de 22 bytes do com é secret:
+fica com o usuário.
+
+**AR-68 feito (24ª sessão)**, commit direto em `dev`, desenho aprovado com as recomendações:
+- Causa: com e langextract não configuravam logging; o INFO sumia e o WARNING saía pelo
+  handler de último recurso, sem o `extra`. Agora `configure_service_logging()`
+  (`shared/docuparse_observability`, nível em `DOCUPARSE_LOG_LEVEL`) no `api/app.py` dos dois.
+- `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s) no aviso com → core;
+  `core_sync_status=timeout` separado de `failed`; erro, `http_status` e `elapsed_ms` no texto
+  do log; INFO `document_received_core_synced` com `elapsed_ms` no sucesso.
+- Core manda `metadata={tenant_id: schema_name, document_id}` no `/extract`; langextract loga
+  `document_id`; `fields_produced` (valores extraídos) foi para DEBUG.
+- Sem migration, sem mudança no k8s. No próximo smoke: conferir que o com loga
+  `document_received_core_synced` com `elapsed_ms` (mede o handler do core) e que o
+  langextract loga `tenant=tenant_<slug>`.
+
+**Próximo passo: implementar AR-60 e AR-61** (D-03a). O desenho **já foi aprovado** pelo
+usuário nesta sessão, com as recomendações: está no tasks.md, logo abaixo do AR-61. Não
+reabrir as decisões; só levantar ponto novo se o código contrariar o desenho. Depois AR-63 e
+AR-64, uma por vez, com o desenho aprovado antes de implementar.
+
+Decisões do usuário para o resto do lote:
+- **Smoke de prod da 0.0.17 só quando todas as ARs (68, 60, 61, 63, 64) estiverem prontas**, junto
+  com o deploy da 0.0.18.
+- O deploy seguinte precisa de bump para **0.0.18** no `pyproject.toml` e no `uv.lock` da raiz.
+- Uma sessão por AR (ou par de ARs) para não acumular contexto.
+
+---
+
+## Estado anterior (23ª sessão), mantido como histórico
 
 **Quatro ARs do smoke feitos em `dev`, versão 0.0.17, nada no cluster.** Cada um teve o desenho
 aprovado pelo usuário antes de implementar. Commits (direto em `dev`):

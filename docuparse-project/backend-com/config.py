@@ -29,6 +29,15 @@ def _env(key: str, default: str = "") -> str:
     return value
 
 
+def _positive_float_env(key: str, default: float) -> float:
+    """Número positivo do ambiente; vazio, inválido ou <= 0 cai no padrão."""
+    try:
+        value = float(_env(key, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 # Exporta o default local do serviço para o ambiente, de modo que
 # docuparse_storage.get_storage() (que lê a config exclusivamente de
 # DOCUPARSE_LOCAL_STORAGE_DIR no ambiente) preserve o caminho histórico deste
@@ -63,6 +72,11 @@ class Settings:
     backend_core_document_received_url = _env(
         "BACKEND_CORE_DOCUMENT_RECEIVED_URL",
         "http://127.0.0.1:8000/api/ocr/events/document-received",
+    )
+    # AR-68: o handler do core faz advisory lock e enqueue; 2 s fixos davam
+    # `failed` com o documento criado no core.
+    core_sync_timeout_seconds = _positive_float_env(
+        "DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS", 15.0
     )
     backend_core_email_settings_url = _env(
         "BACKEND_CORE_EMAIL_SETTINGS_URL",

@@ -25,3 +25,37 @@ def test_extraction_timeout_defaults_to_300_seconds() -> None:
 def test_extraction_timeout_comes_from_settings(settings) -> None:
     settings.DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS = 180
     assert _timeout_used() == 180
+
+
+def test_metadata_goes_in_the_payload() -> None:
+    # AR-68: sem isto o langextract logava tenant=unknown.
+    with mock.patch.object(
+        langextract_client, "request_json", return_value={"fields": {}}
+    ) as request_json:
+        LangExtractClient().extract_with_schema(
+            "texto",
+            {"schema_id": "x"},
+            metadata={"tenant_id": "tenant_demo", "document_id": "abc"},
+        )
+    assert request_json.call_args.kwargs["json"]["metadata"] == {
+        "tenant_id": "tenant_demo",
+        "document_id": "abc",
+    }
+
+
+def test_metadata_defaults_to_empty() -> None:
+    with mock.patch.object(
+        langextract_client, "request_json", return_value={"fields": {}}
+    ) as request_json:
+        LangExtractClient().extract_with_schema("texto", {"schema_id": "x"})
+    assert request_json.call_args.kwargs["json"]["metadata"] == {}
+
+
+def test_extraction_metadata_uses_the_current_schema() -> None:
+    document = mock.Mock(id="0b5e7a7e-0000-0000-0000-000000000001")
+    with mock.patch.object(langextract_client, "connection") as conn:
+        conn.schema_name = "tenant_demo"
+        assert langextract_client.extraction_metadata(document) == {
+            "tenant_id": "tenant_demo",
+            "document_id": "0b5e7a7e-0000-0000-0000-000000000001",
+        }

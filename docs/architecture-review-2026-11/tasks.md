@@ -633,7 +633,9 @@ comportamento.
 - **AR-63** Remover o `_auth` morto do backend-com (A5). **Feito** (26ª sessão, `63291951f`).
 - **AR-93** (A7) `POST /api/v1/email/messages` sem autenticação. **Fora desta revisão:** entra no plano próprio da ingestão por e-mail.
 - **AR-64** Autenticação por token interno nas rotas do backend-ocr (A3), mais NetworkPolicy
-  (AR-74).
+  (AR-74). **Feito** (27ª sessão, `e879a7aea`; NetworkPolicy em branches do k8s, falta deploy).
+- **AR-94** (A8) O com abre sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN` em qualquer ambiente: usar
+  `shared/docuparse_auth` e falhar fechado fora de dev, como o core.
 - **AR-65** (D-07) Definir o dono da classificação. Restringir o classifier do backend-ocr
   à escolha de motor.
 
@@ -650,6 +652,9 @@ comportamento.
 - **AR-73** Alertas: fila parada há mais de 15 min, documentos presos, taxa de erro de
   OCR, CrashLoop.
 - **AR-74** NetworkPolicy: só o core acessa o backend-ocr, e só o ingress acessa core e com.
+  **Metade interna feita** (27ª): `chore/docuparser-ocr-netpol-{hml,prod}`. **AR-74b:** core e com
+  só a partir do traefik (`kube-system`) e do próprio namespace, depois de confirmar que nenhum
+  outro namespace os chama.
 - **AR-75** Backups: `pg_dump` em CronJob, com retenção e teste de restore. Versionamento e
   lifecycle no bucket.
 - **AR-76** Dockerfiles de backend com `USER` não-root.

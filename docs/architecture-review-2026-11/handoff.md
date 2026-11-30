@@ -52,7 +52,79 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 26ª sessão)
+## Próxima sessão (estado em 2026-11-30, 27ª sessão)
+
+**AR-64 feito (27ª sessão)**, commit `e879a7aea` direto em `dev`, com o desenho aprovado na
+mesma sessão. Nada foi para o cluster, e a versão segue 0.0.17 no código. **Próximo passo: bump
+para 0.0.18 e deploy** (cada push, merge, restart ou `kubectl` com confirmação do usuário),
+depois o smoke de prod de todas as ARs.
+
+O que mudou:
+- `shared/docuparse_auth/internal_token.py`: `check_internal_bearer` com as regras do AR-02 e
+  `hmac.compare_digest`. O core e o com **não** migraram para ele.
+- backend-ocr (`/api/v1/process`, `/api/v1/engines`) e langextract (`/api/v1/extract`) exigem
+  `Bearer DOCUPARSE_INTERNAL_SERVICE_TOKEN` (`api/internal_auth.py` em cada um). `/health`,
+  `/ready` e `/` ficam abertos.
+- Token ausente fora de dev → 503 (mais um ERROR no startup). Bearer errado → 401 sempre. Sem
+  header: 401 em `enforce` (padrão), passa com WARNING `internal_token_missing` em `warn`
+  (`DOCUPARSE_INTERNAL_TOKEN_MODE`).
+- O core manda o header nas três chamadas (`service_errors.internal_service_headers`). Sem o header,
+  o OCR novo responderia 401, que vira `PermanentServiceError` (documento falha sem retry). É por
+  isso que o rollout começa em `warn`: o worker 0.0.17 drena por até 360 s chamando sem token, e
+  o ArgoCD não garante a ordem entre o core e o ocr.
+- Secret sem mudança: o ocr e o langextract já recebem o token via `envFrom: docuparser-secrets`, e
+  o k8s não define `DEPLOYMENT_ENVIRONMENT` (conta como prod, então falha fechado).
+- Testes: shared 101, ocr 43 + 3 skipped, langextract 20, core 15 (clientes e tracing) + 117 (testes
+  que tocam os clientes).
+- Achado A8/AR-94: o com abre sem token em qualquer ambiente. Baixa prioridade, fica para depois.
+
+Repo k8s (todas a partir de `origin/main` = `0bc9ab3`, **sem push**):
+| Branch | Commit | Conteúdo |
+|---|---|---|
+| `chore/docuparser-replay-pending` | `f2f6110` | CronJob do replay (AR-61), já existia |
+| `chore/docuparser-ocr-auth-warn` | `d98ede4` | ConfigMap hml+prod: `DOCUPARSE_INTERNAL_TOKEN_MODE: "warn"` |
+| `chore/docuparser-ocr-auth-enforce` | `34c1edd` | sobre a warn: `"enforce"` |
+| `chore/docuparser-ocr-netpol-hml` | `b2eb625` | `apps/docuparser/hml/network-policy.yaml` |
+| `chore/docuparser-ocr-netpol-prod` | `2b91dbb` | `apps/docuparser/prod/network-policy.yaml` |
+
+NetworkPolicy: só pods `app In (docuparser-core, docuparser-core-worker)` entram no ocr (8080) e no
+langextract (8091). Core e com ficam para o AR-74b (traefik em `kube-system`,
+`app.kubernetes.io/name=traefik`). **Não confirmado:** se o k3s roda sem
+`--disable-network-policy` (com o controlador desligado a policy não faz nada) e se as probes do
+kubelet passam (o kube-router costuma liberar o tráfego do próprio nó).
+
+### Plano de deploy da 0.0.18
+1. Bump `version` para 0.0.18 no `pyproject.toml` e no `uv.lock` da raiz, commit em `dev`.
+2. Push de `dev` e Backend CI verde.
+3. Push e merge no repo k8s **antes** do build, um por vez: `chore/docuparser-ocr-auth-warn` (a
+   0.0.17 ignora a chave; a ConfigMap tem que estar em `warn` antes do ocr 0.0.18 subir) e
+   `chore/docuparser-replay-pending` (o CronJob falha com a 0.0.17 até o sed do CI trocar a tag,
+   como no AR-35). Conferir no ArgoCD que a ConfigMap tem `warn`.
+4. PR `dev` → `staging`, CI inteiro (hml recebe a 0.0.18). Em hml:
+   - pods Ready em 0.0.18;
+   - `internal_token_missing` nos logs do ocr e do langextract só enquanto o worker velho drena, e
+     depois nenhum;
+   - um upload chega a VALIDATION_PENDING, e `/api/ocr/engines` responde;
+   - o CronJob do replay roda.
+5. PR `staging` → `main`, CI inteiro (prod recebe a 0.0.18). As mesmas checagens em prod.
+6. Merge de `chore/docuparser-ocr-auth-enforce` (vale para hml e prod, mas só tem efeito depois do
+   restart). `kubectl rollout restart deploy/docuparser-ocr deploy/docuparser-langextract`, primeiro
+   em `docuparser-hml`, depois em `docuparser`. Em cada um: upload processa, e nenhum 401 nos
+   logs do core e do worker. Rollback: voltar a ConfigMap para `warn` e reiniciar.
+7. Merge de `chore/docuparser-ocr-netpol-hml`. Conferir:
+   - o ocr e o langextract seguem Ready (probes);
+   - um upload processa;
+   - teste negativo: do pod do com, uma chamada ao `/health` do ocr deve dar timeout. Se responder,
+     o controlador de policy está desligado: anotar e seguir.
+
+   Depois disso, `chore/docuparser-ocr-netpol-prod`, com as mesmas checagens. Rollback: reverter o
+   merge (ou `kubectl delete networkpolicy`).
+8. Smoke de prod de todas as ARs (68, 60, 61, 63, 64), incluindo o roteiro do AR-60/61 da 25ª
+   sessão.
+
+---
+
+## Estado anterior (26ª sessão), mantido como histórico
 
 **AR-63 feito (26ª sessão)**, commit `63291951f` direto em `dev`, com o desenho aprovado na
 mesma sessão. Nada foi para o cluster; versão segue 0.0.17 no código (bump para 0.0.18 depois

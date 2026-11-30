@@ -647,6 +647,23 @@ Se a última tentativa terminar em `timeout` ou `failed`, o com grava o marcador
 | Framework | FastAPI 0.115.0 |
 | Porta | 8080 |
 
+### Autenticação (AR-64)
+
+Só o backend-core chama o backend-ocr e o langextract-service (pod web: lista de motores e extração manual; worker: OCR e extração da fila). As rotas de negócio (`POST /api/v1/process` e `GET /api/v1/engines` no backend-ocr, `POST /api/v1/extract` no langextract) exigem `Authorization: Bearer <DOCUPARSE_INTERNAL_SERVICE_TOKEN>`. O core manda o header em todas as chamadas (`documents/services/service_errors.py:internal_service_headers`). As regras ficam em `shared/docuparse_auth/internal_token.py` (comparação com `hmac.compare_digest`) e cada serviço tem a dependência FastAPI em `api/internal_auth.py`:
+
+| Situação | Resposta |
+|---|---|
+| Bearer correto | passa |
+| Bearer errado | 401, em qualquer modo |
+| Sem header, `DOCUPARSE_INTERNAL_TOKEN_MODE=enforce` (padrão) | 401 |
+| Sem header, `DOCUPARSE_INTERNAL_TOKEN_MODE=warn` | passa e loga WARNING `internal_token_missing path=...` |
+| Token não configurado fora de dev | 503 e ERROR `internal_token_not_configured` (mais um ERROR no startup) |
+| Token não configurado com `DEPLOYMENT_ENVIRONMENT` dev/local/test | aberto |
+
+`/health`, `/ready` (probes) e `/` ficam abertos. O 401 vira `PermanentServiceError` no core, e o documento falha sem retry. Por isso, num rollout em que o core antigo ainda chama sem o token, e numa rotação do token, use `warn` e volte para `enforce` depois que os `internal_token_missing` pararem. A troca na ConfigMap só vale depois de um `kubectl rollout restart` do ocr e do langextract.
+
+No k8s, a NetworkPolicy `docuparser-ocr-ingress`/`docuparser-langextract-ingress` (`apps/docuparser/{hml,prod}/network-policy.yaml`) só deixa entrar os pods `app=docuparser-core` e `app=docuparser-core-worker` (AR-74, metade interna). Core e com ainda não têm policy (AR-74b).
+
 ### Engines de OCR disponíveis
 
 | Engine | Uso |
@@ -696,6 +713,8 @@ latência por página observada nos logs (`OpenRouter page_N: X chars`).
 | Framework | FastAPI 0.115.0 |
 | Porta | 8091 |
 | LLM padrão | `deepseek/deepseek-chat-v3-0324:free` (via OpenRouter) |
+
+`POST /api/v1/extract` exige o token interno, com as mesmas regras do backend-ocr (ver "Autenticação (AR-64)" na seção do backend-ocr). `/health` e `/ready` ficam abertos.
 
 ### Endpoints
 
@@ -1135,7 +1154,7 @@ O backend-com e o langextract-service chamam `configure_service_logging()` (mesm
 | `USE_TELEMETRY` | Todos os serviços (exceto `otel-collector`) | Liga/desliga o tracing (`configure_tracing()` e as instrumentações de biblioteca). Padrão `false` — só ativa exportação/instrumentação quando setada como `true`/`1`/`yes`/`on`. Permite rodar sem um Collector disponível (ex.: servidores onde ele ainda não foi instalado). O `docker-compose.yml` local seta `true` por padrão, já que sobe o `otel-collector` junto |
 | `OTEL_SERVICE_NAME` | Todos os serviços | Nome do serviço no atributo de resource `service.name` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Todos os serviços | Endpoint do Collector (padrão `http://otel-collector:4317`) |
-| `DEPLOYMENT_ENVIRONMENT` | Todos os serviços | Popula `deployment.environment` (dev/staging/production). No backend-core, `development`/`dev`/`local`/`test` também libera os endpoints internos sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN`. Ausente conta como produção |
+| `DEPLOYMENT_ENVIRONMENT` | Todos os serviços | Popula `deployment.environment` (dev/staging/production). No backend-core, no backend-ocr e no langextract, `development`/`dev`/`local`/`test` também libera os endpoints internos sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN`. Ausente conta como produção |
 | `OTEL_TAIL_SAMPLING_PERCENTAGE` | `otel-collector` | % de traces sem erro retidos pelo tail sampling (padrão `100`) |
 
 Ver `docs/specs/020-opentelemetry-tracing/quickstart.md` para o passo a passo completo de validação local (subir o stack, disparar uma requisição, localizar o trace no Jaeger, validar resiliência e ausência de dados sensíveis).
@@ -1265,7 +1284,8 @@ envio se perder, a próxima tentativa acha a despesa no ERP e marca como enviada
 
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `DOCUPARSE_INTERNAL_SERVICE_TOKEN` | — | Token Bearer para comunicação entre serviços. Obrigatório fora de dev: sem ele, os endpoints internos recusam chamadas anônimas com 503 (usuário com JWT continua passando) e o boot registra um erro. Só fica aberto quando `DEPLOYMENT_ENVIRONMENT` é `development`, `dev`, `local` ou `test` |
+| `DOCUPARSE_INTERNAL_SERVICE_TOKEN` | — | Token Bearer para comunicação entre serviços (com → core, core → backend-ocr e langextract). Obrigatório fora de dev: sem ele, os endpoints internos recusam chamadas anônimas com 503 (usuário com JWT continua passando) e o boot registra um erro. Só fica aberto quando `DEPLOYMENT_ENVIRONMENT` é `development`, `dev`, `local` ou `test` |
+| `DOCUPARSE_INTERNAL_TOKEN_MODE` | `enforce` | backend-ocr e langextract (AR-64). `enforce` recusa (401) chamada sem o token. `warn` aceita sem header e loga `internal_token_missing`. Bearer errado é sempre 401. Use `warn` só no rollout e na rotação do token |
 | `DOCUPARSE_EMAIL_WEBHOOK_TOKEN` | — | Token para validar webhooks de e-mail |
 | `DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN` | — | Token para validar webhooks WhatsApp |
 

@@ -3,7 +3,7 @@ from typing import Any
 
 from django.conf import settings
 
-from documents.services.service_errors import request_json
+from documents.services.service_errors import internal_service_headers, request_json
 
 SERVICE_NAME = "backend-ocr"
 
@@ -17,7 +17,9 @@ class OCRClient:
         Retrieves available OCR engines from backend-ocr.
         """
         url = f"{self.base_url}/api/v1/engines"
-        return request_json(SERVICE_NAME, "GET", url, timeout=30)
+        return request_json(
+            SERVICE_NAME, "GET", url, headers=internal_service_headers(), timeout=30
+        )
 
     def process_document(
         self,
@@ -40,5 +42,11 @@ class OCRClient:
             data["selected_engine"] = engine
 
         return request_json(
-            SERVICE_NAME, "POST", url, files=files, data=data, timeout=300
+            SERVICE_NAME,
+            "POST",
+            url,
+            files=files,
+            data=data,
+            headers=internal_service_headers(),
+            timeout=300,
         )

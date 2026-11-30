@@ -3,7 +3,7 @@ from typing import Any
 from django.conf import settings
 from django.db import connection
 
-from documents.services.service_errors import request_json
+from documents.services.service_errors import internal_service_headers, request_json
 
 SERVICE_NAME = "langextract-service"
 
@@ -38,7 +38,14 @@ class LangExtractClient:
             "metadata": metadata or {},
         }
         timeout = getattr(settings, "DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS", 300)
-        return request_json(SERVICE_NAME, "POST", url, json=payload, timeout=timeout)
+        return request_json(
+            SERVICE_NAME,
+            "POST",
+            url,
+            json=payload,
+            headers=internal_service_headers(),
+            timeout=timeout,
+        )
 
 
 def extraction_metadata(document) -> dict[str, str]:  # noqa: ANN001

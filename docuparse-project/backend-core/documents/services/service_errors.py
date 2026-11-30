@@ -24,6 +24,19 @@ import requests
 TRANSIENT_STATUS_CODES = frozenset({429, 502, 503, 504})
 
 
+def internal_service_headers() -> dict[str, str]:
+    """`Authorization` com o token interno para backend-ocr e langextract (AR-64).
+
+    Sem token configurado (dev), não manda header: os serviços abrem em dev e
+    respondem 503 fora dele. Com o token, um 401 do serviço vira
+    `PermanentServiceError`.
+    """
+    from django.conf import settings
+
+    token = getattr(settings, "DOCUPARSE_INTERNAL_SERVICE_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 class ServiceError(Exception):
     """Falha numa chamada a um serviço interno (backend-ocr, langextract)."""
 

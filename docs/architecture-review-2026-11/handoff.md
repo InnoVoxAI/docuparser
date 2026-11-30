@@ -56,7 +56,32 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 28ª sessão)
+## Próxima sessão (estado em 2026-11-30, 29ª sessão)
+
+**AR-90 e AR-91 commitados direto em `dev` (`e41fe1f3b`), sem bump e sem deploy.** A 0.0.18 continua no ar em
+hml e prod. Os smokes ainda estão pendentes: o de prod (roteiro abaixo) e o de hml destas duas
+ARs, que vem depois do próximo deploy. O usuário quis codificar antes de fazer qualquer smoke.
+
+- **AR-90:** a extração que termina sem chamar o LLM continua `done` no job (sem migration, escolha
+  do usuário), mas grava `payload.outcome` (`skipped_no_schema`, `skipped_no_text`,
+  `skipped_unreadable_text`, `skipped_disabled`). O pipeline mostra a etapa como `SKIPPED`, e o
+  front mostra a caixa Ingestão âmbar ("Sem extração"), clicável, com o motivo e "Tentar extração
+  de novo". O caminho do outcome: `auto_extract_after_ocr` → payload do TaskExecution →
+  `StepResult.outcome` → `Outcome.outcome` → `_finalize`.
+- **AR-91:** o pipeline expõe `active_job` em `ocr`/`extraction`. Com um job ativo, a Ingestão fica
+  "Em andamento", o poll continua e o modal mostra a faixa de nova tentativa, pinta os erros antigos
+  de cinza como "tentativa anterior" e esconde o retry. O cabeçalho mostra o nome e o id do documento.
+- Testes: suíte completa do core com 783 passed e o módulo processes do front com 37 passed.
+  `test_dashboard_reflects_full_pipeline_and_can_retry` ganhou um schema, porque afirmava `OK`
+  numa extração sem schema.
+- **Para validar no próximo smoke de hml:** um documento sem schema (livro digital) termina com a
+  caixa "Sem extração" e o job com `payload->>'outcome' = 'skipped_no_schema'`; num retry de
+  extração, o modal mostra a faixa enquanto o job está queued/running.
+
+Pendências fora do smoke: AR-74b, AR-88, AR-89, AR-92, AR-62 e AR-94. O AR-93 continua fora
+desta revisão.
+
+## Estado anterior (28ª sessão), mantido como histórico
 
 **0.0.18 no ar em hml e prod (28ª sessão), com o ocr e o langextract em `enforce` e a
 NetworkPolicy interna (AR-74) ativa nos dois ambientes.** Passos 1 a 7 do plano da 27ª feitos e

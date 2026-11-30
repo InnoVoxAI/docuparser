@@ -145,6 +145,8 @@ def test_manual_upload_accepts_user_jwt_and_rejects_invalid(
     service = upload("Bearer service-token")
     expired = upload(f"Bearer {make_token(SECRET, minutes=-5)}")
     wrong_key = upload(f"Bearer {make_token('other-secret')}")
+    # Três segmentos sem assinatura válida: o padrão que o `_auth` morto aceitava (A5).
+    unsigned_three_segments = upload("Bearer aaa.bbb.ccc")
     no_auth = upload(None)
 
     for s in (config.settings, app_module.settings):
@@ -154,6 +156,7 @@ def test_manual_upload_accepts_user_jwt_and_rejects_invalid(
     assert service.status_code == 200  # token interno ainda aceito (servico)
     assert expired.status_code == 401  # JWT expirado rejeitado
     assert wrong_key.status_code == 401  # JWT de outra SECRET_KEY rejeitado
+    assert unsigned_three_segments.status_code == 401  # forma de JWT não basta
     assert no_auth.status_code == 401  # sem credencial rejeitado
 
 

@@ -18,12 +18,10 @@ from fastapi import (
     Header,
     HTTPException,
     Request,
-    Security,
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from services.document_ingest import DuplicateDocumentError
@@ -114,28 +112,6 @@ async def global_exception_handler(request: Request, exc: Exception):
         status_code=500,
         content={"error": "Internal server error"},
     )
-
-
-_bearer = HTTPBearer(auto_error=False)
-
-
-def _auth(credentials: HTTPAuthorizationCredentials | None = Security(_bearer)) -> None:
-    authorization = f"Bearer {credentials.credentials}" if credentials else None
-    _validate_internal_service_token(authorization)
-
-
-def _validate_internal_service_token(authorization: str | None) -> None:
-    if not settings.internal_service_token:
-        return
-    if not authorization:
-        raise HTTPException(status_code=401, detail="invalid internal service token")
-    expected = f"Bearer {settings.internal_service_token}"
-    if hmac.compare_digest(authorization, expected):
-        return
-    token = authorization.removeprefix("Bearer ").strip()
-    if len(token.split(".")) == 3:
-        return
-    raise HTTPException(status_code=401, detail="invalid internal service token")
 
 
 # /health e /ready são as probes do k8s (liveness e readiness). Rotas `async def`

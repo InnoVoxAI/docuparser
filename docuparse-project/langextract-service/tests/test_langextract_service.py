@@ -208,3 +208,45 @@ def test_extractor_missing_api_key_raises(monkeypatch) -> None:
     with pytest.raises(LLMExtractionError) as exc_info:
         extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
     assert exc_info.value.transient is False
+
+
+def test_extract_passes_tenant_and_document_from_metadata(monkeypatch) -> None:
+    # AR-68: o core manda metadata.tenant_id e metadata.document_id; antes os
+    # logs do extractor saíam com tenant=unknown.
+    seen: dict = {}
+
+    def capture(raw_text, schema_definition, **kwargs) -> ExtractedDocument:
+        seen.update(kwargs)
+        return _fake_llm(raw_text, schema_definition)
+
+    monkeypatch.setattr(app_module, "extract_with_llm", capture)
+    response = TestClient(app).post(
+        "/api/v1/extract",
+        json={
+            "raw_text": BOLETO_TEXT,
+            "layout": "boleto",
+            "document_type": "boleto",
+            "schema_definition": BOLETO_SCHEMA,
+            "metadata": {"tenant_id": "tenant_demo", "document_id": "doc-1"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen == {"tenant_id": "tenant_demo", "document_id": "doc-1"}
+
+
+def test_extract_without_metadata_logs_unknown(monkeypatch) -> None:
+    seen: dict = {}
+
+    def capture(raw_text, schema_definition, **kwargs) -> ExtractedDocument:
+        seen.update(kwargs)
+        return _fake_llm(raw_text, schema_definition)
+
+    monkeypatch.setattr(app_module, "extract_with_llm", capture)
+    response = TestClient(app).post(
+        "/api/v1/extract",
+        json={"raw_text": BOLETO_TEXT, "schema_definition": BOLETO_SCHEMA},
+    )
+
+    assert response.status_code == 200
+    assert seen == {"tenant_id": "unknown", "document_id": "unknown"}

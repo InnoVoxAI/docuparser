@@ -9,6 +9,7 @@ from typing import Any
 
 import jwt
 from config import settings
+from docuparse_observability import configure_service_logging
 from docuparse_observability.tracing import configure_tracing, is_telemetry_enabled
 from fastapi import (
     FastAPI,
@@ -37,6 +38,7 @@ from services.twilio_polling import (
 from services.whatsapp_capture import process_whatsapp_media
 from starlette.concurrency import run_in_threadpool
 
+configure_service_logging()
 logger = logging.getLogger(__name__)
 
 

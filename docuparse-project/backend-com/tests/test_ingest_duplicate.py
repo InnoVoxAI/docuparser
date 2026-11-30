@@ -96,7 +96,7 @@ def test_duplicate_still_raises_when_the_delete_fails(ingest, monkeypatch) -> No
     assert bus.published == []
 
 
-@pytest.mark.parametrize("status", ["synced:201", "failed", "disabled"])
+@pytest.mark.parametrize("status", ["synced:201", "timeout", "failed", "disabled"])
 def test_event_is_published_after_the_core_answers(ingest, monkeypatch, status) -> None:
     document_ingest, run, calls, storage, bus = ingest
 

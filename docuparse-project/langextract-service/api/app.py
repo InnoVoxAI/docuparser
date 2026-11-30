@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 
+from docuparse_observability import configure_service_logging
 from docuparse_observability.tracing import configure_tracing, is_telemetry_enabled
 from domain.llm_extractor import LLMExtractionError, extract_with_llm
 from fastapi import FastAPI, Request
@@ -12,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 
 from api.schemas import ExtractRequest, ExtractResponse
 
+configure_service_logging()
 logger = logging.getLogger(__name__)
 
 configure_tracing("langextract-service")
@@ -83,6 +85,7 @@ async def extract_endpoint(request: ExtractRequest) -> ExtractResponse:
         request.raw_text,
         request.schema_definition,
         tenant_id=str(request.metadata.get("tenant_id", "unknown")),
+        document_id=str(request.metadata.get("document_id", "unknown")),
     )
 
     return ExtractResponse(

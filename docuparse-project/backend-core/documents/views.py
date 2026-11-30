@@ -52,7 +52,7 @@ from .serializers import (
 from .services import field_versioning
 from .services.erp_flow import erp_states_for, prepare_after_approval
 from .services.event_consumers import DuplicateDocumentError, consume_document_received
-from .services.langextract_client import LangExtractClient
+from .services.langextract_client import LangExtractClient, extraction_metadata
 from .services.ocr_client import OCRClient
 from .services.process_dashboard import (
     ORDERING_FIELDS,
@@ -684,6 +684,7 @@ def document_langextract_view(request, document_id):
             schema_definition=definition,
             layout=document.layout or "generic",
             document_type=str(document.content_type or "unknown"),
+            metadata=extraction_metadata(document),
         )
     except Exception as exc:
         return Response(

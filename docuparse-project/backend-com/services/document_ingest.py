@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -85,8 +86,8 @@ def ingest_document(
     )
     event_payload = event.model_dump(mode="json")
     # O core primeiro, o evento depois (AR-66): no 409 de duplicado não sobra evento
-    # nem original órfão. Em `failed` (rede/timeout) o core pode ter criado o
-    # documento, então o evento é publicado do mesmo jeito.
+    # nem original órfão. Em `timeout` o core pode ter criado o documento, e em
+    # `failed` também (resposta perdida), então o evento é publicado do mesmo jeito.
     try:
         core_sync_status = _sync_document_received_to_core(
             event_payload, tenant_slug=tenant_slug, skip_auto_process=skip_auto_process
@@ -157,9 +158,11 @@ def _sync_document_received_to_core(
         headers=headers,
         method="POST",
     )
+    timeout = settings.core_sync_timeout_seconds
+    started = time.monotonic()
     try:
-        with urllib.request.urlopen(request, timeout=2) as response:
-            return f"synced:{response.status}"
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = response.status
     except urllib.error.HTTPError as exc:
         if exc.code == 409:
             try:
@@ -168,8 +171,64 @@ def _sync_document_received_to_core(
             except Exception:
                 detail = str(exc)
             raise DuplicateDocumentError(detail) from exc
-        logger.warning("document_received_core_sync_failed", extra={"error": str(exc)})
+        _log_core_sync_failure(event_payload, url, started, exc, http_status=exc.code)
         return "failed"
     except (OSError, urllib.error.URLError) as exc:
-        logger.warning("document_received_core_sync_failed", extra={"error": str(exc)})
+        if _is_timeout(exc):
+            # O core pode ter criado o documento e o job: o com só parou de esperar.
+            logger.warning(
+                "document_received_core_sync_timeout | document_id=%s | tenant=%s | "
+                "url=%s | timeout_s=%s | elapsed_ms=%s | error_type=%s | error=%s | "
+                "o core pode ter criado o documento mesmo assim",
+                event_payload.get("document_id"),
+                event_payload.get("tenant_id"),
+                url,
+                timeout,
+                _elapsed_ms(started),
+                type(exc).__name__,
+                exc,
+            )
+            return "timeout"
+        _log_core_sync_failure(event_payload, url, started, exc)
         return "failed"
+    logger.info(
+        "document_received_core_synced | document_id=%s | tenant=%s | status=%s | "
+        "elapsed_ms=%s",
+        event_payload.get("document_id"),
+        event_payload.get("tenant_id"),
+        status,
+        _elapsed_ms(started),
+    )
+    return f"synced:{status}"
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    """`urlopen` levanta o timeout cru (na leitura) ou dentro de um URLError (no connect)."""
+    reason = getattr(exc, "reason", None)
+    return isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError)
+
+
+def _elapsed_ms(started: float) -> int:
+    return round((time.monotonic() - started) * 1000)
+
+
+def _log_core_sync_failure(
+    event_payload: dict,
+    url: str,
+    started: float,
+    exc: BaseException,
+    *,
+    http_status: int | None = None,
+) -> None:
+    # O erro vai no texto: sem configuração de formatter, o `extra` não aparece no log.
+    logger.warning(
+        "document_received_core_sync_failed | document_id=%s | tenant=%s | url=%s | "
+        "http_status=%s | elapsed_ms=%s | error_type=%s | error=%s",
+        event_payload.get("document_id"),
+        event_payload.get("tenant_id"),
+        url,
+        http_status,
+        _elapsed_ms(started),
+        type(exc).__name__,
+        exc,
+    )

@@ -15,7 +15,10 @@ from docuparse_storage import document_ocr_raw_text_key, get_storage
 from models.classifier import classify
 
 from documents.models import Document, DocumentStatusChanged, ExtractionResult
-from documents.services.langextract_client import LangExtractClient
+from documents.services.langextract_client import (
+    LangExtractClient,
+    extraction_metadata,
+)
 from documents.services.ocr_client import OCRClient
 from documents.services.payment_matching import run_payment_matching_safely
 from documents.services.service_errors import TransientServiceError
@@ -249,6 +252,7 @@ def auto_extract_after_ocr(document: Document, *, guard_from=None) -> None:
             schema_definition=definition,
             layout=document.layout or "generic",
             document_type=str(document.content_type or "unknown"),
+            metadata=extraction_metadata(document),
         )
         with transaction.atomic():
             if guard_from is not None:
@@ -399,6 +403,7 @@ def run_langextract_for_document(document_id, schema_config_id) -> dict:
             schema_definition=definition,
             layout=document.layout or "generic",
             document_type=str(document.content_type or "unknown"),
+            metadata=extraction_metadata(document),
         )
         ExtractionResult.objects.update_or_create(
             document=document,

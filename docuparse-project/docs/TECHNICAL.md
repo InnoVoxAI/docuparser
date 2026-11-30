@@ -590,6 +590,17 @@ marca os documentos presos.
 
 Após receber um documento, o `backend-com` publica um `document.received` via HTTP POST para `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
 
+Esse aviso ao core é síncrono e vem antes do publish no barramento (AR-66). O timeout é `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s; antes eram 2 s fixos, AR-68). O campo `core_sync_status` da resposta vale:
+
+| Valor | Significado | Log |
+|---|---|---|
+| `synced:<status>` | O core respondeu 2xx | INFO `document_received_core_synced` com `elapsed_ms` |
+| `timeout` | O com parou de esperar; **o core pode ter criado o documento** | WARNING `document_received_core_sync_timeout` |
+| `failed` | Erro HTTP (exceto 409) ou de rede | WARNING `document_received_core_sync_failed` com `http_status`, `error_type` e `error` |
+| `disabled` | `BACKEND_CORE_DOCUMENT_RECEIVED_URL` vazio | — |
+
+Um 409 do core (duplicado) vira 409 para quem chamou, sem evento e sem original no storage. O erro vai no texto do log: sem formatter próprio, o `extra` não aparece.
+
 ---
 
 ## Serviço de OCR (`backend-ocr`)
@@ -1080,6 +1091,8 @@ O Collector aplica `tailsamplingprocessor` (`otel-collector-config.yaml`) com du
 
 `log_event()` (`shared/docuparse_observability/__init__.py`) anexa automaticamente `trace_id`/`span_id` do span ativo, quando existir, permitindo saltar de um log de erro para o trace completo no Jaeger.
 
+O backend-com e o langextract-service chamam `configure_service_logging()` (mesmo módulo) no import do `api/app.py`: põe um handler no root com o formato do backend-ocr (`asctime - name - levelname - message`) e o nível de `DOCUPARSE_LOG_LEVEL` (padrão `INFO`). Antes do AR-68 eles não configuravam logging: o uvicorn só configura os loggers dele, então o INFO da aplicação sumia e o WARNING saía pelo handler de último recurso do Python, sem o `extra`. O core manda `metadata.tenant_id` (o schema do tenant, mesmo valor do `tenant=` do worker) e `metadata.document_id` no `POST /api/v1/extract`, e o langextract os põe nos seus logs. Os valores extraídos (`fields_produced`) só aparecem em `DEBUG`, porque são dados do documento.
+
 ### Variáveis de ambiente
 
 | Variável | Onde é usada | Descrição |
@@ -1163,6 +1176,7 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo de visão para OCR |
 | `OPENROUTER_FALLBACK_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo fallback |
 | `OCR_MAX_SCANNED_PAGES` | `30` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37) |
+| `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` | `15` | Timeout do aviso síncrono do backend-com ao core (`BACKEND_CORE_DOCUMENT_RECEIVED_URL`). Estourou: `core_sync_status=timeout`, e o core pode ter criado o documento (AR-68) |
 | `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 

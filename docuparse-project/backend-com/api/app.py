@@ -9,6 +9,7 @@ from typing import Any
 
 import jwt
 from config import settings
+from docuparse_auth import internal_endpoints_open_without_token
 from docuparse_observability import configure_service_logging
 from docuparse_observability.tracing import configure_tracing, is_telemetry_enabled
 from fastapi import (
@@ -43,7 +44,22 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _log_startup_config()
+    _log_internal_token_config()
     yield
+
+
+def _log_internal_token_config() -> None:
+    """ERROR no startup quando o token falta fora de dev (as rotas darão 503, AR-94)."""
+    if settings.internal_service_token:
+        return
+    environment = os.getenv("DEPLOYMENT_ENVIRONMENT", "")
+    if internal_endpoints_open_without_token(environment):
+        return
+    logger.error(
+        "startup: DOCUPARSE_INTERNAL_SERVICE_TOKEN ausente e "
+        "DEPLOYMENT_ENVIRONMENT=%r; upload manual e polls do backend-com vão responder 503",
+        environment,
+    )
 
 
 def _log_startup_config() -> None:
@@ -298,14 +314,22 @@ def _authenticate_caller(authorization: str | None) -> None:
 
     - JWT do usuário (frontend)          -> verificado via SECRET_KEY compartilhada
     - token interno (serviço↔serviço)    -> comparado com DOCUPARSE_INTERNAL_SERVICE_TOKEN
-    - token interno não configurado      -> acesso aberto (dev/local), preservando
-                                            o comportamento histórico
+    - token interno não configurado      -> aberto só com DEPLOYMENT_ENVIRONMENT de
+                                            dev/local/test; fora disso 503 (falha
+                                            fechada, como o core desde o AR-02 e o
+                                            backend-ocr desde o AR-64; AR-94)
 
-    Só retorna 401 quando o token interno está configurado e a requisição não
-    traz nenhuma credencial válida.
+    401 quando o token está configurado e a requisição não traz credencial válida.
+    O ambiente é lido a cada request; ausente conta como produção (o k8s não o define).
     """
     if not settings.internal_service_token:
-        return
+        environment = os.getenv("DEPLOYMENT_ENVIRONMENT")
+        if internal_endpoints_open_without_token(environment):
+            return
+        logger.error("internal_token_not_configured environment=%r", environment or "")
+        raise HTTPException(
+            status_code=503, detail="internal service token not configured"
+        )
 
     token = _bearer_token(authorization)
     if token and hmac.compare_digest(token, settings.internal_service_token):

@@ -20,3 +20,10 @@ def _no_core_sync_backoff(monkeypatch):
     delays: list[float] = []
     monkeypatch.setattr(document_ingest, "_sleep", delays.append)
     return delays
+
+
+@pytest.fixture(autouse=True)
+def _dev_environment(monkeypatch):
+    """AR-94: sem token, o com só abre em dev/local/test. Os testes rodam como `test`
+    (o CI já define isso); quem testa a falha fechada troca com monkeypatch."""
+    monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", "test")

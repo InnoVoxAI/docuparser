@@ -18,9 +18,12 @@ from .factory import get_storage
 from .keys import (
     DOCUMENT_OCR_RAW_TEXT_KEY,
     DOCUMENT_ORIGINAL_KEY,
+    DOCUMENT_PENDING_CORE_SYNC_FILENAME,
+    DOCUMENT_PENDING_CORE_SYNC_KEY,
     StoredObject,
     document_ocr_raw_text_key,
     document_original_key,
+    document_pending_core_sync_key,
 )
 from .local import LocalStorage
 from .routing import RoutingStorage
@@ -37,4 +40,7 @@ __all__ = [
     "DOCUMENT_OCR_RAW_TEXT_KEY",
     "document_original_key",
     "document_ocr_raw_text_key",
+    "DOCUMENT_PENDING_CORE_SYNC_FILENAME",
+    "DOCUMENT_PENDING_CORE_SYNC_KEY",
+    "document_pending_core_sync_key",
 ]

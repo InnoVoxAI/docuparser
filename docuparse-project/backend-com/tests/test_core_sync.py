@@ -49,7 +49,9 @@ def test_success_logs_status_and_elapsed(sync, monkeypatch, caplog) -> None:
 
     monkeypatch.setattr(sync.urllib.request, "urlopen", fake_urlopen)
     with caplog.at_level(logging.INFO, logger=sync.logger.name):
-        status = sync._sync_document_received_to_core(PAYLOAD, tenant_slug="demo")
+        status = sync._sync_document_received_to_core(
+            PAYLOAD, tenant_slug="demo"
+        ).status
 
     assert status == "synced:201"
     assert seen["timeout"] == 15.0
@@ -73,7 +75,7 @@ def test_timeout_is_its_own_status(sync, monkeypatch, caplog, error) -> None:
 
     monkeypatch.setattr(sync.urllib.request, "urlopen", fake_urlopen)
     with caplog.at_level(logging.INFO, logger=sync.logger.name):
-        status = sync._sync_document_received_to_core(PAYLOAD)
+        status = sync._sync_document_received_to_core(PAYLOAD).status
 
     assert status == "timeout"
     text = _messages(caplog)
@@ -94,7 +96,7 @@ def test_http_500_is_failed_with_the_error_in_the_text(
 
     monkeypatch.setattr(sync.urllib.request, "urlopen", fake_urlopen)
     with caplog.at_level(logging.INFO, logger=sync.logger.name):
-        status = sync._sync_document_received_to_core(PAYLOAD)
+        status = sync._sync_document_received_to_core(PAYLOAD).status
 
     assert status == "failed"
     text = _messages(caplog)
@@ -106,12 +108,13 @@ def test_http_500_is_failed_with_the_error_in_the_text(
 
 
 def test_connection_refused_is_failed(sync, monkeypatch, caplog) -> None:
+    # AR-60: repete 3 vezes; o retry tem testes próprios em test_core_sync_retry.py.
     def fake_urlopen(request, timeout):  # noqa: ANN001
         raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
 
     monkeypatch.setattr(sync.urllib.request, "urlopen", fake_urlopen)
     with caplog.at_level(logging.INFO, logger=sync.logger.name):
-        status = sync._sync_document_received_to_core(PAYLOAD)
+        status = sync._sync_document_received_to_core(PAYLOAD).status
 
     assert status == "failed"
     text = _messages(caplog)

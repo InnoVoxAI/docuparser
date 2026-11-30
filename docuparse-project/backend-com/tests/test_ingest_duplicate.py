@@ -102,7 +102,9 @@ def test_event_is_published_after_the_core_answers(ingest, monkeypatch, status) 
 
     def fake_sync(event_payload, **kwargs):  # noqa: ANN001, ANN003
         calls.append("core")
-        return status
+        return document_ingest.CoreSyncResult(
+            status, "boom" if "synced" not in status else "", 1
+        )
 
     monkeypatch.setattr(document_ingest, "_sync_document_received_to_core", fake_sync)
 
@@ -111,4 +113,5 @@ def test_event_is_published_after_the_core_answers(ingest, monkeypatch, status) 
     assert calls == ["core", "publish"]
     assert bus.published[0][0] == "document.received"
     assert result["core_sync_status"] == status
-    assert len(storage.objects) == 1
+    # timeout/failed deixam o marcador de pendência ao lado do original (AR-60).
+    assert len(storage.objects) == (2 if status in ("timeout", "failed") else 1)

@@ -630,7 +630,8 @@ comportamento.
     ignorado); reconcile (outro tenant não vira órfão).
 - **AR-62** (D-03b, depois) O com envia os bytes ao core, e o core grava no storage e cria
   o documento numa transação.
-- **AR-63** Remover o `_auth` morto do backend-com (A5).
+- **AR-63** Remover o `_auth` morto do backend-com (A5). **Feito** (26ª sessão, `63291951f`).
+- **AR-93** (A7) `POST /api/v1/email/messages` sem autenticação. **Fora desta revisão:** entra no plano próprio da ingestão por e-mail.
 - **AR-64** Autenticação por token interno nas rotas do backend-ocr (A3), mais NetworkPolicy
   (AR-74).
 - **AR-65** (D-07) Definir o dono da classificação. Restringir o classifier do backend-ocr

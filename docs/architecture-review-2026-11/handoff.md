@@ -52,7 +52,32 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 25ª sessão)
+## Próxima sessão (estado em 2026-11-30, 26ª sessão)
+
+**AR-63 feito (26ª sessão)**, commit `63291951f` direto em `dev`, com o desenho aprovado na
+mesma sessão. Nada foi para o cluster; versão segue 0.0.17 no código (bump para 0.0.18 depois
+do AR-64, antes do deploy). O CronJob do replay continua em `chore/docuparser-replay-pending`
+no repo k8s (`f2f6110`, sem push).
+- Saíram do `backend-com/api/app.py`: `_bearer`, `_auth`, `_validate_internal_service_token`
+  (aceitava qualquer token com 3 segmentos) e os imports `Security`, `HTTPBearer`,
+  `HTTPAuthorizationCredentials`. Nenhuma rota os usava; comportamento igual.
+- Teste novo em `test_manual_upload_accepts_user_jwt_and_rejects_invalid`: `Bearer aaa.bbb.ccc`
+  → 401. com: 58 passed (`uv run --frozen pytest -q`).
+- k8s/ConfigMap/secrets sem mudança: `DOCUPARSE_INTERNAL_SERVICE_TOKEN`, `SECRET_KEY` e
+  `JWT_ALGORITHM` seguem em uso por `_authenticate_caller` e pelas chamadas de saída.
+- **Achado novo A7 / AR-93:** `POST /api/v1/email/messages` não tem autenticação, o ingress do com
+  publica `/` e nenhum código chama a rota. **Decisão do usuário: fica fora desta revisão.** A
+  ingestão por e-mail está só em parte implementada e vai ganhar um plano novo e separado. Não
+  mexer nela nas ARs restantes.
+
+**Próximo passo: AR-64** (autenticação por token interno nas rotas do backend-ocr, A3, mais
+NetworkPolicy, AR-74). Propor o desenho antes de implementar. Depois: bump para 0.0.18, push e
+deploy (cada passo com confirmação do usuário), e o smoke de prod.
+
+---
+
+## Estado anterior (25ª sessão), mantido como histórico
+
 
 **AR-60 e AR-61 feitos (25ª sessão)**, commits direto em `dev`, com o desenho aprovado na 24ª.
 Nada foi para o cluster, e a versão continua 0.0.17 no código (o bump para 0.0.18 vem depois do
@@ -78,9 +103,7 @@ AR-63 e do AR-64, antes do deploy).
   com e, depois de 5 a 15 min, o documento criado pelo CronJob (`replay_pending_ingest_marker
   ... outcome=imported`).
 
-**Próximo passo: AR-63** (remover o `_auth` morto do backend-com, A5). Propor o desenho antes de
-implementar. Depois AR-64. Seguem valendo as decisões abaixo (smoke de prod só no deploy da
-0.0.18, uma sessão por AR).
+Próximo passo na época: AR-63 (feito na 26ª).
 
 ---
 

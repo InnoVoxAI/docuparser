@@ -619,6 +619,8 @@ marca os documentos presos.
 | `POST` | `/api/v1/whatsapp/poll` | Polling WhatsApp manual |
 | `GET` | `/health` | Health check |
 
+**Autenticação das rotas.** `documents/manual`, `email/poll` e `whatsapp/poll` passam por `_authenticate_caller`, que aceita o token interno (`DOCUPARSE_INTERNAL_SERVICE_TOKEN`, comparado com `hmac.compare_digest`) ou o JWT do usuário emitido pelo core (assinatura verificada com `SECRET_KEY`/`JWT_ALGORITHM`, `token_type=access`). Sem o token interno configurado, a rota fica aberta (dev/local). Um token só com a forma de JWT (três segmentos) não basta: o validador antigo que aceitava isso (`_auth`, nunca ligado a uma rota) saiu no AR-63. `email/webhook` e `whatsapp/webhook` validam a própria assinatura (`X-Docuparse-Signature`, comparado com `DOCUPARSE_EMAIL_WEBHOOK_TOKEN`/`DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN`). `/health` e `/ready` são abertos. **`email/messages` não tem autenticação** e nenhum código o chama (o polling IMAP processa os anexos no mesmo processo). Está registrado como AR-93 e vai ser tratado no plano próprio da ingestão por e-mail.
+
 Após receber um documento, o `backend-com` publica um `document.received` via HTTP POST para `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
 
 Esse aviso ao core é síncrono e vem antes do publish no barramento (AR-66). O timeout é `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s; antes eram 2 s fixos, AR-68). Desde o AR-60, as falhas rápidas (conexão recusada/resetada, DNS, HTTP 502/503/504) são repetidas até 3 tentativas, com esperas de 0,5 s e 1,5 s, sempre com o mesmo payload (o core é idempotente pelo `event_id`). Timeout e 4xx não repetem. Cada log de falha traz `attempt=N/3`. O campo `core_sync_status` da resposta vale:

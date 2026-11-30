@@ -61,9 +61,10 @@ class FakeEngine:
 # ── max_scanned_pages ────────────────────────────────────────────────────────
 
 
-def test_limit_defaults_to_30(monkeypatch) -> None:
+def test_limit_defaults_to_15(monkeypatch) -> None:
+    # AR-88: 15 páginas a ~17 s cabem nos 300 s do core; 30 não cabiam.
     monkeypatch.delenv(MAX_SCANNED_PAGES_ENV, raising=False)
-    assert max_scanned_pages() == DEFAULT_MAX_SCANNED_PAGES == 30
+    assert max_scanned_pages() == DEFAULT_MAX_SCANNED_PAGES == 15
 
 
 @pytest.mark.parametrize("raw", ["abc", "0", "-5"])

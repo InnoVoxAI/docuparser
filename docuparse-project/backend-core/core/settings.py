@@ -247,6 +247,13 @@ LANGEXTRACT_SERVICE_URL = os.environ.get(
 DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS = int(
     os.environ.get("DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS") or "300"
 )
+# Read timeout (s) da chamada ao backend-ocr (/api/v1/process). Também é permanente: o
+# OCR por imagem de PDF escaneado custa ~17 s por página, e o limite de páginas do OCR
+# (OCR_MAX_SCANNED_PAGES, padrão 15) foi escolhido para caber aqui (AR-88). Fica abaixo
+# do drain do worker (330 s).
+DOCUPARSE_OCR_TIMEOUT_SECONDS = int(
+    os.environ.get("DOCUPARSE_OCR_TIMEOUT_SECONDS") or "300"
+)
 # Janela, em horas, em que uma nota fiscal e um boleto recebidos são candidatos a
 # formar o mesmo pagamento (ver documents/services/payment_matching.py).
 PAYMENT_MATCH_WINDOW_HOURS = int(os.environ.get("PAYMENT_MATCH_WINDOW_HOURS", "72"))

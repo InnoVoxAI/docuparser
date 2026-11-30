@@ -129,7 +129,10 @@ class DocumentReceivedTests(_RoutesTestCase):
     def test_forced_rollback_leaves_neither_document_nor_job(self) -> None:
         event = self._event()
         with (
-            patch("documents.views.enqueue", side_effect=RuntimeError("boom")),
+            patch(
+                "documents.services.document_received.enqueue",
+                side_effect=RuntimeError("boom"),
+            ),
             pytest.raises(RuntimeError),
         ):
             self._post(event)

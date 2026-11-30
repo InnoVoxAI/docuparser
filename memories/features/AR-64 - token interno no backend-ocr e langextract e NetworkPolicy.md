@@ -13,7 +13,7 @@ tags:
 
 # AR-64 - token interno no backend-ocr e langextract e NetworkPolicy
 
-27ª sessão da revisão de arquitetura (2026-11-30). Commit `e879a7aea` direto em `dev`. Falta o
+27ª sessão da revisão de arquitetura (2026-11-30). Commit `e879a7aea` direto em `dev`. No ar desde a 28ª; ver "Deploy". Antes faltava o
 bump para 0.0.18 e o deploy (plano passo a passo em `docs/architecture-review-2026-11/handoff.md`,
 seção da 27ª sessão).
 
@@ -34,6 +34,14 @@ seção da 27ª sessão).
 - [fato] As policies só deixam entrar pods `app In (docuparser-core, docuparser-core-worker)` no ocr (8080) e no langextract (8091)
 - [risco] Não confirmado se o k3s roda com o controlador de NetworkPolicy (kube-router) ligado. Verificar com um teste negativo a partir do pod do com
 - [pendente] AR-74b: core e com só a partir do traefik (`kube-system`, `app.kubernetes.io/name=traefik`) e do próprio namespace
+
+## Deploy (28ª sessão, 2026-11-30)
+
+- [feito] 0.0.18 no ar em hml e prod (`main` @ `6bc76dd03d`). k8s: #9 `warn`, #10 CronJob do replay, #11 `enforce` + `rollout restart` do ocr e do langextract, #12/#13 NetworkPolicy hml/prod (`origin/main` k8s `fa3d197`)
+- [fato] `printenv DOCUPARSE_INTERNAL_TOKEN_MODE` = `enforce` nos pods de hml e prod. Upload até VALIDATION_PENDING, engines e CronJob ok. Nenhum `internal_token_missing`, nem no drain (o worker velho não chamou o ocr), então o `warn` não chegou a ser exercitado
+- [lição] Mudar a ConfigMap e reiniciar: o restart tem que vir depois do sync do ArgoCD (app único `docuparser` para hml e prod). Conferir com `kubectl get cm` antes e `printenv` no pod depois; o modo não aparece no log de startup. O primeiro restart de hml subiu ainda em `warn`
+- [fato] Controlador de NetworkPolicy do k3s (kube-router) **ativo**: do com, o ocr dá `Connection refused` imediato (REJECT, não timeout); do core, 200; probes passam. Resolve o risco anterior
+- [pendente] Smoke de prod das ARs 68, 60, 61, 63 e 64 (roteiro no handoff da 28ª)
 
 ## Achado novo
 

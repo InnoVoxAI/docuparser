@@ -44,15 +44,74 @@
   AR-34; o worker da fila faz isso no próprio loop).
 - Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
   (padrão 2), e o processamento depende do processo `worker`.
-- A tag de imagem em hml e prod é a 0.0.17 (`main` @ `18ce17b0e`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
+- A tag de imagem em hml e prod é a 0.0.18 (`main` @ `6bc76dd03d`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
 - Os testes do backend-com **falham com 401 quando rodados pelo `run_script.sh`**: o `.env`
   injeta credenciais que ativam a autenticação. Rode-os com `uv run --frozen --all-extras
   pytest -q`, sem o `.env`, como faz o CI (22 passed em 2026-11-27).
+- Mudança na ConfigMap só chega ao pod com `kubectl rollout restart`, e o restart tem que vir **depois**
+  do sync do ArgoCD (um só app, `docuparser`, cobre hml e prod). Confira o valor com `kubectl get cm`
+  antes, e no pod com `printenv` depois. Na 28ª o primeiro restart de hml subiu ainda em `warn`.
+- Em grep de logs, `401` casa com portas (`10.42.0.1:40172`). Use `'" 401'` para o access log.
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 27ª sessão)
+## Próxima sessão (estado em 2026-11-30, 28ª sessão)
+
+**0.0.18 no ar em hml e prod (28ª sessão), com o ocr e o langextract em `enforce` e a
+NetworkPolicy interna (AR-74) ativa nos dois ambientes.** Passos 1 a 7 do plano da 27ª feitos e
+checados. **Próximo passo: o smoke de prod das ARs (passo 8).** Cada ação que mude o cluster
+(scale, mudar env, `kubectl exec` que escreva) só com a confirmação do usuário, e ele roda o
+`kubectl` e cola o resultado.
+
+Como foi:
+- `dev`: bump `051993fda` (Backend CI 46478053971 verde). `staging` pelo PR #91 (`6bc76dd03d`, CI
+  46489098404). `main` por fast-forward para o mesmo commit (CI 46504171354). Os dois CIs não
+  rodaram juntos.
+- Repo k8s (`origin/main` = `fa3d197`): #9 `warn` (`1944e1c`) e #10 CronJob do replay (`725acab`)
+  antes do build; os commits do CI Bot com a 0.0.18 (4 em hml, depois os de prod); #11 `enforce`
+  (`7599270`); #12 netpol hml (`eb9e117`); #13 netpol prod (`fa3d197`). Todas as branches
+  `chore/docuparser-*` da 27ª estão mergeadas.
+- hml e prod: pods Ready em 0.0.18 sem restart; upload até VALIDATION_PENDING; lista de engines
+  carrega; CronJob do replay `Complete` com `errors=0` (os jobs anteriores falharam na 0.0.17 com
+  `Unknown command: 'replay_pending_ingest'`, esperado, e ficam no histórico do CronJob).
+- `internal_token_missing`: **zero** nos dois ambientes, também durante o drain. O worker 0.0.17
+  não chamou o ocr nem o langextract enquanto encerrava, então o modo `warn` não chegou a ser
+  exercitado. Depois do upload, nenhum 401 nem `PermanentServiceError` no core e no worker.
+- `enforce`: `printenv DOCUPARSE_INTERNAL_TOKEN_MODE` = `enforce` nos pods do ocr e do langextract
+  em hml e prod; upload processa depois do restart. Em hml o primeiro restart veio antes do sync
+  do ArgoCD e subiu em `warn`; foi refeito depois do sync.
+- NetworkPolicy: core → ocr `/health` 200; com → ocr `Connection refused` imediato (o kube-router
+  do k3s **rejeita**, não descarta). Isso confirma que o k3s não roda com
+  `--disable-network-policy`. Probes passam e o upload processa nos dois ambientes.
+
+### Roteiro do smoke de prod (passo 8, namespace `docuparser`)
+Também cobre o que faltou da 0.0.17 em prod (upload até VALIDATION_PENDING e duplicado).
+1. **Duplicado:** reenviar o mesmo arquivo → 409, sem job novo.
+2. **AR-68:** no log do com, `document_received_core_synced ... elapsed_ms=` (INFO aparece); numa
+   extração, o langextract loga com `document_id`.
+3. **AR-60/61 (roteiro da 25ª):** com o core fora por um instante (por exemplo
+   `kubectl -n docuparser scale deploy/docuparser-core --replicas=0`, upload pela API do com,
+   `--replicas=1`; **ação no cluster, pedir confirmação**), conferir:
+   - no com: `document_received_core_sync_failed ... attempt=3/3` e o upload respondendo;
+   - no MinIO: `documents/{slug}/{id}/pending-core-sync.json`;
+   - de 5 a 15 min depois: `replay_pending_ingest_marker ... outcome=imported` no job do CronJob
+     `docuparser-core-replay-pending`, o documento criado e o marcador apagado.
+   O upload com o core fora precisa ir direto ao com (a UI passa pelo core). Alternativa sem
+   derrubar o core: apontar `BACKEND_CORE_DOCUMENT_RECEIVED_URL` para uma URL errada e reiniciar o
+   com (também ação no cluster).
+4. **AR-63:** upload manual no com com `Authorization: Bearer aaa.bbb.ccc` → 401.
+5. **AR-64:** do pod do core, `GET http://docuparser-ocr:8080/api/v1/engines` sem header → 401, e
+   com `Bearer errado` → 401 (o core passa pela NetworkPolicy). A UI listando engines já prova o
+   caminho com o token certo.
+6. **AR-74:** já checado na 28ª; repetir só o teste negativo do com se algo mudar.
+
+Pendências fora do smoke: AR-74b (policy do core e do com), AR-88..92, AR-62, AR-94. O AR-93
+(`/api/v1/email/messages`) fica fora desta revisão.
+
+---
+
+## Estado anterior (27ª sessão), mantido como histórico
 
 **AR-64 feito (27ª sessão)**, commit `e879a7aea` direto em `dev`, com o desenho aprovado na
 mesma sessão. Nada foi para o cluster, e a versão segue 0.0.17 no código. **Próximo passo: bump

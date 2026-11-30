@@ -19,7 +19,7 @@ da [[Deploy da fase 2 (fila durável) em hml e prod - 0.0.16]].
 
 ## Observações
 - [ocr] AR-37 (`6b71f0b93`): o openrouter (300 DPI) e o tesseract (160 DPI) renderizavam todas as páginas numa lista; 170 páginas ≈ 4 GB → OOMKilled (limit 1536Mi). Agora `backend-ocr/infrastructure/pdf_pages.py:iter_pdf_page_images` gera uma página por vez #memoria
-- [ocr] Acima de `OCR_MAX_SCANNED_PAGES` (padrão 30), `ScannedPdfTooLargeError` sobe sem fallback e a rota `/api/v1/process` responde 422; o core trata como permanente e o documento vai para OCR_FAILED na 1ª tentativa #limite
+- [ocr] Acima de `OCR_MAX_SCANNED_PAGES` (padrão 30; **15 desde o AR-88**, ver [[AR-88 e AR-94 - limite de páginas do OCR e com falha fechado]]), `ScannedPdfTooLargeError` sobe sem fallback e a rota `/api/v1/process` responde 422; o core trata como permanente e o documento vai para OCR_FAILED na 1ª tentativa #limite
 - [ocr] O OOM no meio da requisição chega ao core como ConnectionError (transitório): era isso que fazia o job virar poison pill
 - [jobqueue] AR-38 (`e59c580f2`): durante a parada, `_write_alive_file` grava sem olhar as threads; log novo `jobqueue_job_started` no `run_job`
 - [extraction] AR-39 (`e4cdb6410`): o langextract **não** é serial (usa `run_in_threadpool`); o `OPENROUTER_TIMEOUT` do urllib vale por leitura, não no total, então a chamada ao LLM pode passar de 120 s. Core: `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` (padrão 300)

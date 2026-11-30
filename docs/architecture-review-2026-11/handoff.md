@@ -56,7 +56,27 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 29ª sessão)
+## Próxima sessão (estado em 2026-11-30, 30ª sessão)
+
+**AR-88 (opção 1) e AR-94 feitos em `dev`, sem bump e sem deploy.** Junto com AR-90/91
+(`e41fe1f3b`), tudo isso entra no próximo deploy (0.0.19). Os smokes continuam pendentes: o de
+prod da 0.0.18 (roteiro na seção da 28ª) e o de hml das ARs novas, depois do deploy.
+
+- **AR-88:** padrão de `OCR_MAX_SCANNED_PAGES` 30 → 15 (o k8s não define a chave, então vale
+  em hml e prod). Timeout do core no OCR em `DOCUPARSE_OCR_TIMEOUT_SECONDS` (padrão 300; só
+  subir junto com o drain de 330 s). OCR assíncrono fica para depois.
+- **AR-94:** o com sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN` responde 503 fora de dev/local/test
+  (ERROR no startup e por request). Compose (`development`) e CI (`test`) já definem o ambiente;
+  hml/prod têm o token no secret.
+- Testes: ocr 43 + 4 skipped, com 65, suíte completa do core com 785 passed
+  (`test_ocr_client` com 2 novos). Rodando com o `run_script.sh`, 9 testes do com falham também sem estas
+  mudanças: o `.env` local interfere (token e diretórios); com ambiente limpo passam.
+- **Para validar no smoke de hml:** escaneado de 16+ páginas → 422 e OCR_FAILED na 1ª
+  tentativa; um de ~15 páginas termina antes dos 300 s.
+
+Pendências: AR-74b, AR-89, AR-92, AR-62. O AR-93 continua fora desta revisão.
+
+## Estado anterior (29ª sessão), mantido como histórico
 
 **AR-90 e AR-91 commitados direto em `dev` (`e41fe1f3b`), sem bump e sem deploy.** A 0.0.18 continua no ar em
 hml e prod. Os smokes ainda estão pendentes: o de prod (roteiro abaixo) e o de hml destas duas

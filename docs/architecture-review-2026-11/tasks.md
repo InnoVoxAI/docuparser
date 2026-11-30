@@ -635,7 +635,7 @@ comportamento.
 - **AR-64** Autenticação por token interno nas rotas do backend-ocr (A3), mais NetworkPolicy
   (AR-74). **Feito e no ar** (27ª sessão, `e879a7aea`; 0.0.18 em `enforce` e NetworkPolicy, k8s #9/#11/#12/#13, em hml e prod na 28ª).
 - **AR-94** (A8) O com abre sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN` em qualquer ambiente: usar
-  `shared/docuparse_auth` e falhar fechado fora de dev, como o core.
+  `shared/docuparse_auth` e falhar fechado fora de dev, como o core. **Feito** (30ª sessão, em `dev`).
 - **AR-65** (D-07) Definir o dono da classificação. Restringir o classifier do backend-ocr
   à escolha de motor.
 

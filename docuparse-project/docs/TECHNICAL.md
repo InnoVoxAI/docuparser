@@ -619,7 +619,7 @@ marca os documentos presos.
 | `POST` | `/api/v1/whatsapp/poll` | Polling WhatsApp manual |
 | `GET` | `/health` | Health check |
 
-**Autenticação das rotas.** `documents/manual`, `email/poll` e `whatsapp/poll` passam por `_authenticate_caller`, que aceita o token interno (`DOCUPARSE_INTERNAL_SERVICE_TOKEN`, comparado com `hmac.compare_digest`) ou o JWT do usuário emitido pelo core (assinatura verificada com `SECRET_KEY`/`JWT_ALGORITHM`, `token_type=access`). Sem o token interno configurado, a rota fica aberta (dev/local). Um token só com a forma de JWT (três segmentos) não basta: o validador antigo que aceitava isso (`_auth`, nunca ligado a uma rota) saiu no AR-63. `email/webhook` e `whatsapp/webhook` validam a própria assinatura (`X-Docuparse-Signature`, comparado com `DOCUPARSE_EMAIL_WEBHOOK_TOKEN`/`DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN`). `/health` e `/ready` são abertos. **`email/messages` não tem autenticação** e nenhum código o chama (o polling IMAP processa os anexos no mesmo processo). Está registrado como AR-93 e vai ser tratado no plano próprio da ingestão por e-mail.
+**Autenticação das rotas.** `documents/manual`, `email/poll` e `whatsapp/poll` passam por `_authenticate_caller`, que aceita o token interno (`DOCUPARSE_INTERNAL_SERVICE_TOKEN`, comparado com `hmac.compare_digest`) ou o JWT do usuário emitido pelo core (assinatura verificada com `SECRET_KEY`/`JWT_ALGORITHM`, `token_type=access`). Sem o token interno configurado, a rota só abre com `DEPLOYMENT_ENVIRONMENT` de dev (`development`, `dev`, `local`, `test`); fora disso responde **503** e o startup loga um ERROR (ambiente ausente conta como produção, porque o k8s não o define). É a mesma regra do core (AR-02) e do backend-ocr (AR-64), via `shared/docuparse_auth` (AR-94). Um token só com a forma de JWT (três segmentos) não basta: o validador antigo que aceitava isso (`_auth`, nunca ligado a uma rota) saiu no AR-63. `email/webhook` e `whatsapp/webhook` validam a própria assinatura (`X-Docuparse-Signature`, comparado com `DOCUPARSE_EMAIL_WEBHOOK_TOKEN`/`DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN`). `/health` e `/ready` são abertos. **`email/messages` não tem autenticação** e nenhum código o chama (o polling IMAP processa os anexos no mesmo processo). Está registrado como AR-93 e vai ser tratado no plano próprio da ingestão por e-mail.
 
 Após receber um documento, o `backend-com` publica um `document.received` via HTTP POST para `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
 
@@ -690,7 +690,9 @@ de a próxima ser gerada. O pico de memória é de uma página (~26 MB de bitmap
 as cópias), e não cresce com o número de páginas. Antes, todas as páginas iam para uma lista:
 um PDF escaneado de 170 páginas pedia uns 4 GB e o pod morria por OOM (limit de 1536Mi).
 
-Antes de renderizar, o número de páginas é comparado com `OCR_MAX_SCANNED_PAGES` (padrão 30).
+Antes de renderizar, o número de páginas é comparado com `OCR_MAX_SCANNED_PAGES` (padrão 15; era 30 até o AR-88:
+a ~17 s por página no OpenRouter, um PDF de 23 páginas levou 383 s e o core já tinha desistido em
+300 s, com a chamada paga perdida; 15 páginas dão ~255 s).
 Acima dele, `ScannedPdfTooLargeError` sobe sem fallback (o tesseract esbarraria no mesmo
 limite; o fallback do Docling com texto escasso também falha em vez de devolver o texto pobre),
 e a rota responde **422** com "PDF escaneado com N páginas excede o limite de M páginas". O core
@@ -1229,8 +1231,9 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | URL base da API |
 | `OPENROUTER_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo de visão para OCR |
 | `OPENROUTER_FALLBACK_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo fallback |
-| `OCR_MAX_SCANNED_PAGES` | `30` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37) |
+| `OCR_MAX_SCANNED_PAGES` | `15` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37). Tem de caber em `DOCUPARSE_OCR_TIMEOUT_SECONDS` a ~17 s por página (AR-88) |
 | `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` | `15` | Timeout do aviso síncrono do backend-com ao core (`BACKEND_CORE_DOCUMENT_RECEIVED_URL`). Estourou: `core_sync_status=timeout`, e o core pode ter criado o documento (AR-68) |
+| `DOCUPARSE_OCR_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao backend-ocr (`/api/v1/process`). Permanente como o da extração; fica abaixo do drain de 330 s do worker. Subir só junto com o drain (AR-88) |
 | `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 

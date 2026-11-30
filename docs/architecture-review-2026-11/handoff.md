@@ -44,8 +44,7 @@
   AR-34; o worker da fila faz isso no próprio loop).
 - Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
   (padrão 2), e o processamento depende do processo `worker`.
-- A tag de imagem em hml e prod é a 0.0.15 (`main` @ `b497651d`), que **já** não tem os
-  workers de eventos (conferido no AR-11). Não há tags git: compare o commit do CI Bot no repo
+- A tag de imagem em hml e prod é a 0.0.17 (`main` @ `18ce17b0e`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
 - Os testes do backend-com **falham com 401 quando rodados pelo `run_script.sh`**: o `.env`
   injeta credenciais que ativam a autenticação. Rode-os com `uv run --frozen --all-extras
@@ -53,7 +52,44 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-28, 23ª sessão)
+## Próxima sessão (estado em 2026-11-30, 24ª sessão)
+
+**0.0.17 no ar em hml e prod** (promovida pelo usuário; `origin/main` = `18ce17b0e`, CI Bot com
+"Updating the image tag: 0.0.17" nas pastas `hml/` e `prod/`). **Smoke só em hml** (relatório do
+Claude do host, doc "Smoke DocuParser 0.0.17 — hml"): pods e imagens ok; 31 páginas → 422, job
+`failed` 1/5, OCR_FAILED, sem restart; "Tentar extração de novo" → 202 e job `done` em 60 s;
+duplicado → 409, XLEN 159 → 159; drain de 111 s sem `thread_dead`; job 7 `failed` 5/5
+(`TransientServiceError`). Durações: OCR digital 0,4 s; extração 55–60 s; OCR escaneado de 7
+páginas 113 s (pico 708Mi); 23 páginas: o core desistiu aos 300 s, o OCR terminou em 383 s
+(pico 961Mi, 63% do limit). **Falta smoke de prod** (pods/imagens, upload até
+VALIDATION_PENDING, duplicado).
+
+Achados do smoke registrados como **AR-88..92** no `work_in_progress.md` (timeout do core <
+OCR de escaneado acima de ~17 páginas; 429 do OpenRouter sem retry por página; extração `done`
+sem schema; UX do modal de retry; classificador). A chave HMAC de 22 bytes do com é secret:
+fica com o usuário.
+
+**AR-68 feito (24ª sessão)**, commit direto em `dev`, desenho aprovado com as recomendações:
+- Causa: com e langextract não configuravam logging; o INFO sumia e o WARNING saía pelo
+  handler de último recurso, sem o `extra`. Agora `configure_service_logging()`
+  (`shared/docuparse_observability`, nível em `DOCUPARSE_LOG_LEVEL`) no `api/app.py` dos dois.
+- `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` (padrão 15 s) no aviso com → core;
+  `core_sync_status=timeout` separado de `failed`; erro, `http_status` e `elapsed_ms` no texto
+  do log; INFO `document_received_core_synced` com `elapsed_ms` no sucesso.
+- Core manda `metadata={tenant_id: schema_name, document_id}` no `/extract`; langextract loga
+  `document_id`; `fields_produced` (valores extraídos) foi para DEBUG.
+- Sem migration, sem mudança no k8s. No próximo smoke: conferir que o com loga
+  `document_received_core_synced` com `elapsed_ms` (mede o handler do core) e que o
+  langextract loga `tenant=tenant_<slug>`.
+
+**Próximo passo:** AR-60 e AR-61 (D-03a). O timeout já veio no AR-68; o AR-60 fica com o
+retry com backoff e o marcador de pendência; o AR-61 confere o `reconcile_storage`. Depois
+AR-63 e AR-64. Uma AR por vez, com o desenho aprovado antes. O deploy seguinte precisa de bump
+para **0.0.18** no `pyproject.toml` e no `uv.lock` da raiz.
+
+---
+
+## Estado anterior (23ª sessão), mantido como histórico
 
 **Quatro ARs do smoke feitos em `dev`, versão 0.0.17, nada no cluster.** Cada um teve o desenho
 aprovado pelo usuário antes de implementar. Commits (direto em `dev`):

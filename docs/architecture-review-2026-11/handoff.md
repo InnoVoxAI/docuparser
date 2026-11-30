@@ -82,10 +82,16 @@ fica com o usuário.
   `document_received_core_synced` com `elapsed_ms` (mede o handler do core) e que o
   langextract loga `tenant=tenant_<slug>`.
 
-**Próximo passo:** AR-60 e AR-61 (D-03a). O timeout já veio no AR-68; o AR-60 fica com o
-retry com backoff e o marcador de pendência; o AR-61 confere o `reconcile_storage`. Depois
-AR-63 e AR-64. Uma AR por vez, com o desenho aprovado antes. O deploy seguinte precisa de bump
-para **0.0.18** no `pyproject.toml` e no `uv.lock` da raiz.
+**Próximo passo: implementar AR-60 e AR-61** (D-03a). O desenho **já foi aprovado** pelo
+usuário nesta sessão, com as recomendações: está no tasks.md, logo abaixo do AR-61. Não
+reabrir as decisões; só levantar ponto novo se o código contrariar o desenho. Depois AR-63 e
+AR-64, uma por vez, com o desenho aprovado antes de implementar.
+
+Decisões do usuário para o resto do lote:
+- **Smoke de prod da 0.0.17 só quando todas as ARs (68, 60, 61, 63, 64) estiverem prontas**, junto
+  com o deploy da 0.0.18.
+- O deploy seguinte precisa de bump para **0.0.18** no `pyproject.toml` e no `uv.lock` da raiz.
+- Uma sessão por AR (ou par de ARs) para não acumular contexto.
 
 ---
 

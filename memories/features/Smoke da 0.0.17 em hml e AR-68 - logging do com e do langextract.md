@@ -32,3 +32,10 @@ tags:
 - parte_de [[Revisão de arquitetura 2026-11]]
 - relates_to [[Deploy da fase 2 (fila durável) em hml e prod - 0.0.16]]
 - [teste] core documents + jobqueue 411 passed (12 min); com 40; langextract 14; shared 81
+
+## AR-60/61 — desenho aprovado em 2026-11-30, implementação na próxima sessão
+- [decisão] Retry do aviso com → core só para falhas rápidas (conexão, 502/503/504), 3 tentativas; timeout e 4xx não repetem
+- [decisão] Marcador `documents/{slug}/{id}/pending-core-sync.json` no storage com o payload do evento; comando `replay_pending_ingest` no core + CronJob de 10 min
+- [bug] `reconcile_storage --delete-orphans` apagaria originais de outros tenants (lista `documents/` inteiro e confere só o schema atual); a correção entra no AR-61
+- [preferência] Smoke de prod só quando AR-68, 60, 61, 63 e 64 estiverem prontas, junto com o deploy da 0.0.18; uma sessão por AR para não acumular contexto
+- detalhado_em: docs/architecture-review-2026-11/tasks.md (abaixo do AR-61)

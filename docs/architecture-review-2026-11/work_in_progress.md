@@ -79,7 +79,7 @@ Atualize a cada sessão. Estados: `todo` · `doing` · `blocked (motivo)` · `do
 | AR-40 | Remover Redis | blocked (D-04) | |
 | AR-50..53 | Fundir langextract | todo | D-02 = a |
 | AR-54..55 | Cliente OpenRouter + custo | todo | melhor depois de D-02 |
-| AR-60..62 | Entrega com → core | todo | D-03: AR-60/61 agora, AR-62 depois. O timeout configurável (15 s) já veio no AR-68; falta retry com backoff e o marcador de pendência. |
+| AR-60..62 | Entrega com → core | todo (AR-60/61: desenho aprovado em 2026-11-30, ver tasks.md) | D-03: AR-60/61 agora, AR-62 depois. O timeout configurável (15 s) já veio no AR-68. AR-60: retry só em falha rápida + marcador `pending-core-sync.json` no storage. AR-61: comando `replay_pending_ingest` + CronJob de 10 min; inclui a correção do `reconcile_storage` (apagaria originais de outros tenants com `--delete-orphans`). |
 | AR-63 | Remover `_auth` morto do com | todo | |
 | AR-64 | Auth no backend-ocr | todo | |
 | AR-65 | Dono da classificação | blocked (D-07) | |

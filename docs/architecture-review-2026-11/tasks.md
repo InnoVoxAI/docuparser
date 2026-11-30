@@ -602,6 +602,31 @@ comportamento.
   de pendência quando falhar.
 - **AR-61** Conferir se o `reconcile_storage` encontra arquivo sem `Document` e o importa.
   Se não, implementar. Agendar via CronJob.
+  Desenho aprovado pelo usuário (24ª sessão, 2026-11-30, com as recomendações), ainda não implementado:
+  - **AR-60 (com):** retry imediato só para falhas rápidas (conexão recusada/resetada, DNS,
+    HTTP 502/503/504): até 3 tentativas, esperas de 0,5 s e 1,5 s, mesmo payload (o core é
+    idempotente pelo `event_id`). Timeout (15 s, AR-68) e 4xx não repetem; 409 segue duplicado.
+    Se a última tentativa der `timeout` ou `failed`, o com grava
+    `documents/{slug}/{id}/pending-core-sync.json` no storage (payload do evento, `tenant_slug`,
+    `skip_auto_process`, último status, erro, horário). Falha ao gravar o marcador: ERROR no
+    log, e o upload responde como hoje.
+  - **AR-61 (core):** comando novo `replay_pending_ingest` (separado do `reconcile_storage`):
+    para cada tenant ativo, lista `documents/{slug}/`, pega marcadores com mais de
+    `--older-than-minutes` (padrão 5) e, no `tenant_context`: `Document` existe → apaga só o
+    marcador; não existe → mesmo caminho do handler (`consume_document_received` + enqueue do
+    OCR na mesma transação, respeitando `skip_auto_process` e `DOCUPARSE_AUTO_PROCESS_OCR`) e
+    apaga o marcador; duplicado → apaga original e marcador. `--dry-run`; resumo no log. O corpo
+    de `document_received_event_view` vira função de serviço usada pela view e pelo comando.
+  - **Bug do `reconcile_storage`, incluído:** `storage-to-db` lista `documents/` de todos os
+    tenants e confere só o schema atual; com `--delete-orphans` apagaria originais de outros
+    tenants. Passa a olhar só `documents/{slug do tenant atual}/`, e objeto com marcador de
+    pendência nunca é órfão.
+  - **k8s:** CronJob `docuparser-core-replay-pending` a cada 10 min em hml e prod, branch
+    `chore/docuparser-replay-pending` a partir de `origin/main`, sem push. Mergear só depois do
+    push de `dev` (a 0.0.17 não tem o comando; o sed do CI troca a tag no build).
+  - **Testes:** com (retry em 503; sem retry em timeout e 4xx; conteúdo do marcador; falha ao
+    gravar o marcador); core (documento existe / não existe / duplicado / marcador recente
+    ignorado); reconcile (outro tenant não vira órfão).
 - **AR-62** (D-03b, depois) O com envia os bytes ao core, e o core grava no storage e cria
   o documento numa transação.
 - **AR-63** Remover o `_auth` morto do backend-com (A5).

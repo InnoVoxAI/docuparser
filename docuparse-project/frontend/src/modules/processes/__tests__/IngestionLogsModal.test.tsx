@@ -117,6 +117,51 @@ describe('IngestionLogsModal (AR-39)', () => {
         renderModal(pipeline('OK'))
         expect(screen.queryByRole('button', { name: /Tentar extração de novo/ })).not.toBeInTheDocument()
     })
+
+    it('mostra nome e id do documento no cabeçalho (AR-91)', () => {
+        renderModal(pipeline())
+        expect(screen.getByText('nf-mirage.pdf')).toBeInTheDocument()
+        expect(screen.getByText('ID doc-1')).toBeInTheDocument()
+    })
+
+    it('com retry na fila, mostra a faixa, marca o erro como anterior e esconde o botão (AR-91)', () => {
+        const data = pipeline()
+        data.steps[1] = {
+            ...data.steps[1],
+            active_job: {
+                id: 7,
+                status: 'queued',
+                attempts: 0,
+                max_attempts: 5,
+                created_at: new Date().toISOString(),
+                triggered_by: 'operator',
+            },
+        }
+        renderModal(data)
+        expect(screen.getByRole('status')).toHaveTextContent('Nova tentativa de ingestão (extração) na fila')
+        expect(screen.getByText(/tentativa 1 \(erro, tentativa anterior\)/)).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Tentar extração de novo/ })).not.toBeInTheDocument()
+    })
+
+    it('mostra o motivo da extração pulada e permite tentar de novo (AR-90)', () => {
+        const data = pipeline('OK')
+        data.steps[1] = {
+            ...data.steps[1],
+            status: 'SKIPPED',
+            executions: [
+                {
+                    ...data.steps[1].executions[0],
+                    payload: { outcome: 'skipped_no_schema', layout: null, document_type: 'digital_pdf' },
+                },
+            ],
+        }
+        renderModal(data)
+        expect(screen.getByText(/tentativa 1 \(sem extração\)/)).toBeInTheDocument()
+        expect(
+            screen.getByText(/Nenhum schema de extração configurado para este documento \(tipo digital_pdf\)/),
+        ).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Tentar extração de novo/ })).toBeInTheDocument()
+    })
 })
 
 describe('useRetryStepMutation', () => {

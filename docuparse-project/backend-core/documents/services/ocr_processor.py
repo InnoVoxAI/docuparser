@@ -188,18 +188,29 @@ def _record_extraction(document: Document, state: str, **details) -> None:
     document.save(update_fields=["metadata", "updated_at"])
 
 
-def auto_extract_after_ocr(document: Document, *, guard_from=None) -> None:
+# Por que a extração automática terminou sem chamar o LLM (AR-90). Vai no
+# payload do TaskExecution e do job (`outcome`), e o dashboard mostra a etapa
+# como SKIPPED em vez de OK. `None` = houve extração.
+EXTRACTION_SKIPPED_DISABLED = "skipped_disabled"
+EXTRACTION_SKIPPED_NO_TEXT = "skipped_no_text"
+EXTRACTION_SKIPPED_UNREADABLE_TEXT = "skipped_unreadable_text"
+EXTRACTION_SKIPPED_NO_SCHEMA = "skipped_no_schema"
+
+
+def auto_extract_after_ocr(document: Document, *, guard_from=None) -> str | None:
     """Extração automática depois do OCR.
 
     Com `guard_from` (a fila, AR-33), o resultado do LLM só é gravado se, sob
     trava, o status ainda estiver nesse conjunto. Se mudou (aprovação ou
     rejeição no meio), nada do resultado é gravado, a extração fica
     `cancelled` no metadata e `DocumentStatusChanged` sobe para o worker.
+
+    Devolve um `EXTRACTION_SKIPPED_*` quando nada foi extraído, ou `None`.
     """
     if not settings.DOCUPARSE_AUTO_PROCESS_EXTRACTION:
-        return
+        return EXTRACTION_SKIPPED_DISABLED
     if not document.raw_text_uri:
-        return
+        return EXTRACTION_SKIPPED_NO_TEXT
 
     try:
         storage = get_storage()
@@ -210,10 +221,10 @@ def auto_extract_after_ocr(document: Document, *, guard_from=None) -> None:
             "auto_extract_failed_reading_text",
             extra={"document_id": str(document.id), "error": str(exc)},
         )
-        return
+        return EXTRACTION_SKIPPED_UNREADABLE_TEXT
 
     if not raw_text.strip():
-        return
+        return EXTRACTION_SKIPPED_NO_TEXT
 
     schema_config = _resolve_schema_for_extraction(document, raw_text)
     if not schema_config:
@@ -235,7 +246,7 @@ def auto_extract_after_ocr(document: Document, *, guard_from=None) -> None:
         # Sem schema não há extração, mas regras de conteúdo (ex. recibo de
         # pessoa física) ainda classificam o documento pelo texto bruto.
         run_classification_safely(document)
-        return
+        return EXTRACTION_SKIPPED_NO_SCHEMA
 
     started = time.monotonic()
     _record_extraction(
@@ -328,12 +339,24 @@ def auto_extract_after_ocr(document: Document, *, guard_from=None) -> None:
 
     run_classification_safely(document)
     run_payment_matching_safely(document)
+    return None
 
 
 def _extraction_task_body(document_id, *, guard_from=None) -> dict:
     document = Document.objects.get(id=document_id)
-    auto_extract_after_ocr(document, guard_from=guard_from)
+    skipped = auto_extract_after_ocr(document, guard_from=guard_from)
     payload = {"document_id": str(document.id)}
+    if isinstance(skipped, str) and skipped:
+        # AR-90: a task termina `ok`, mas sem extrair nada. O `outcome` chega
+        # ao job (`ProcessingJob.payload`) e ao dashboard (etapa SKIPPED).
+        payload.update(
+            {
+                "outcome": skipped,
+                "layout": document.layout or None,
+                "document_type": document.document_type or None,
+            }
+        )
+        return payload
     extraction_result = ExtractionResult.objects.filter(document=document).first()
     if extraction_result:
         payload.update(

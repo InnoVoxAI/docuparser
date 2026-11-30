@@ -1,21 +1,15 @@
-import { X } from 'lucide-react'
+import { Loader2, X } from 'lucide-react'
 import { useBodyScrollLock } from '../../../shared/hooks'
-import { describeStepError } from '../../../shared/utils'
-import type { ProcessPipeline, StepExecution } from '../types'
+import type { ProcessPipeline, ProcessStep } from '../types'
+import { IngestionLogEntry, type LogRow } from './IngestionLogEntry'
 import { RetryExtractionButton } from './RetryExtractionButton'
 
-function formatDateTime(value: string): string {
-    return new Date(value).toLocaleString('pt-BR')
-}
-
-interface LogRow extends StepExecution {
-    stepLabel: string
-}
+const INGESTION_STEPS = new Set(['ocr', 'extraction'])
 
 function collectLogs(pipeline: ProcessPipeline): LogRow[] {
     const rows: LogRow[] = []
     for (const step of pipeline.steps) {
-        if (step.key !== 'ocr' && step.key !== 'extraction') continue
+        if (!INGESTION_STEPS.has(step.key)) continue
         for (const execution of step.executions) {
             rows.push({ ...execution, stepLabel: step.label })
         }
@@ -23,17 +17,43 @@ function collectLogs(pipeline: ProcessPipeline): LogRow[] {
     return rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
 }
 
-/** A extração terminou em erro e o backend aceita repeti-la (AR-39). */
+/** Etapa da ingestão com job na fila ou rodando (AR-91), se houver. */
+function activeIngestionStep(pipeline: ProcessPipeline): ProcessStep | undefined {
+    return pipeline.steps.find((step) => INGESTION_STEPS.has(step.key) && step.active_job)
+}
+
+/** A extração terminou em erro ou sem extrair (AR-90) e o backend aceita
+ * repeti-la (AR-39). Com uma tentativa já na fila, o botão some (AR-91). */
 function extractionCanRetry(pipeline: ProcessPipeline): boolean {
+    if (activeIngestionStep(pipeline)) return false
     const extraction = pipeline.steps.find((step) => step.key === 'extraction')
-    return Boolean(extraction && extraction.status === 'ERROR' && extraction.retryable)
+    return Boolean(
+        extraction && (extraction.status === 'ERROR' || extraction.status === 'SKIPPED') && extraction.retryable,
+    )
+}
+
+function ActiveJobBanner({ step }: { step: ProcessStep }) {
+    const running = step.active_job?.status === 'running'
+    return (
+        <div
+            role="status"
+            className="mb-3 flex flex-shrink-0 items-start gap-2 rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900"
+        >
+            <Loader2 size={16} aria-hidden="true" className="mt-0.5 shrink-0 animate-spin" />
+            <span>
+                Nova tentativa de {step.label.toLowerCase()} {running ? 'em execução' : 'na fila'}. Os erros abaixo são
+                de tentativas anteriores; esta janela se atualiza sozinha.
+            </span>
+        </div>
+    )
 }
 
 /** Popup só-leitura com o histórico técnico da Ingestão — aberto ao clicar na
- * caixa "Ingestão" quando ela está em erro. */
+ * caixa "Ingestão" quando ela está em erro ou sem extração. */
 export function IngestionLogsModal({ pipeline, onClose }: { pipeline: ProcessPipeline; onClose: () => void }) {
     useBodyScrollLock()
     const logs = collectLogs(pipeline)
+    const activeStep = activeIngestionStep(pipeline)
 
     return (
         <div
@@ -54,10 +74,13 @@ export function IngestionLogsModal({ pipeline, onClose }: { pipeline: ProcessPip
                 aria-modal="true"
                 aria-label="Logs da ingestão"
             >
-                <div className="mb-4 flex flex-shrink-0 items-start justify-between">
-                    <div>
+                <div className="mb-4 flex flex-shrink-0 items-start justify-between gap-4">
+                    <div className="min-w-0">
                         <h3 className="text-base font-semibold text-zinc-900">Logs da ingestão</h3>
-                        <p className="mt-0.5 text-xs text-zinc-500">{pipeline.original_filename}</p>
+                        <p className="mt-0.5 truncate text-sm text-zinc-700" title={pipeline.original_filename}>
+                            {pipeline.original_filename || 'Documento sem nome'}
+                        </p>
+                        <p className="mt-0.5 font-mono text-xs text-zinc-500">ID {pipeline.document_id}</p>
                     </div>
                     <button
                         type="button"
@@ -69,45 +92,14 @@ export function IngestionLogsModal({ pipeline, onClose }: { pipeline: ProcessPip
                     </button>
                 </div>
 
+                {activeStep ? <ActiveJobBanner step={activeStep} /> : null}
+
                 {logs.length === 0 ? (
                     <p className="text-sm text-zinc-500">Nenhum registro de execução disponível.</p>
                 ) : (
                     <ul className="flex-1 space-y-2 overflow-auto">
                         {logs.map((log) => (
-                            <li
-                                key={log.task_id}
-                                className={`rounded-md border p-3 text-sm ${
-                                    log.status === 'ERROR'
-                                        ? 'border-red-200 bg-red-50'
-                                        : 'border-emerald-200 bg-emerald-50'
-                                }`}
-                            >
-                                <div className="flex items-center justify-between font-medium text-zinc-800">
-                                    <span>
-                                        {log.stepLabel} — tentativa {log.attempt} (
-                                        {log.status === 'OK' ? 'sucesso' : 'erro'})
-                                    </span>
-                                    <span className="text-xs font-normal text-zinc-500">
-                                        {formatDateTime(log.created_at)}
-                                    </span>
-                                </div>
-                                {log.error_message ? (
-                                    <>
-                                        <p className="mt-1 text-sm text-red-800">
-                                            {describeStepError(log.error_type, log.error_message)}
-                                        </p>
-                                        <details className="mt-2 text-xs text-zinc-600">
-                                            <summary className="cursor-pointer">Detalhes técnicos</summary>
-                                            <pre className="mt-2 overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-3 text-xs text-zinc-50">
-                                                {log.error_type ? `${log.error_type}: ` : ''}
-                                                {log.error_message}
-                                            </pre>
-                                        </details>
-                                    </>
-                                ) : (
-                                    <p className="mt-1 text-xs text-zinc-500">Concluída sem erros.</p>
-                                )}
-                            </li>
+                            <IngestionLogEntry key={log.task_id} log={log} superseded={Boolean(activeStep)} />
                         ))}
                     </ul>
                 )}

@@ -100,6 +100,8 @@ class Outcome:
     error_type: str = ""
     error_message: str = ""
     retry_in_seconds: float | None = None
+    # Só no `done`: sucesso sem efeito (AR-90), gravado em `payload["outcome"]`.
+    outcome: str = ""
 
 
 class TenantNotFound(Exception):
@@ -144,7 +146,7 @@ def decide(
     com tentativas sobrando → queued com backoff; permanente ou esgotado →
     failed."""
     if result.ok:
-        return Outcome(status=ProcessingJob.Status.DONE)
+        return Outcome(status=ProcessingJob.Status.DONE, outcome=result.outcome)
     if result.cancelled:
         return Outcome(
             status=ProcessingJob.Status.CANCELLED,
@@ -547,13 +549,18 @@ class Worker:
         with transaction.atomic():
             with connection.cursor() as cursor:
                 if outcome.status == ProcessingJob.Status.DONE:
+                    # AR-90: um `done` que não fez nada (ex. extração sem
+                    # schema) leva o motivo em `payload["outcome"]`.
                     cursor.execute(
                         f"""
                         UPDATE {_table()}
-                           SET status = 'done', finished_at = now(), updated_at = now()
+                           SET status = 'done', finished_at = now(), updated_at = now(),
+                               payload = CASE WHEN %s = '' THEN payload
+                                              ELSE payload || jsonb_build_object('outcome', %s::text)
+                                         END
                          {guard}
                         """,
-                        guard_params,
+                        [outcome.outcome, outcome.outcome, *guard_params],
                     )
                 elif outcome.status == ProcessingJob.Status.QUEUED:
                     cursor.execute(

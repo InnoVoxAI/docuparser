@@ -43,6 +43,46 @@ describe('ProcessBreakdown - acessibilidade', () => {
         expect(await axe(container)).toHaveNoViolations()
     })
 
+    it('mostra "Sem extração" clicável quando a extração foi pulada (AR-90)', async () => {
+        const onOpenLogs = vi.fn()
+        const { container } = render(
+            <ProcessBreakdown
+                pipeline={pipeline({ ocr: 'OK', extraction: 'SKIPPED' })}
+                onOpenLogs={onOpenLogs}
+                onOpenValidation={vi.fn()}
+            />,
+        )
+        const button = await screen.findByRole('button', { name: /Ingestão/ })
+        expect(button).toHaveTextContent('Sem extração')
+        expect(button).toHaveTextContent('Ver o motivo')
+        button.click()
+        expect(onOpenLogs).toHaveBeenCalled()
+        expect(screen.queryByRole('button', { name: /Validação/ })).not.toBeInTheDocument()
+        expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('mostra a ingestão em andamento, e não em erro, com um retry na fila (AR-91)', async () => {
+        const data = pipeline({ ocr: 'OK', extraction: 'ERROR' })
+        data.steps = data.steps.map((step) =>
+            step.key === 'extraction'
+                ? {
+                      ...step,
+                      active_job: {
+                          id: 7,
+                          status: 'queued',
+                          attempts: 0,
+                          max_attempts: 5,
+                          created_at: new Date().toISOString(),
+                          triggered_by: 'operator',
+                      },
+                  }
+                : step,
+        )
+        render(<ProcessBreakdown pipeline={data} onOpenLogs={vi.fn()} onOpenValidation={vi.fn()} />)
+        expect(await screen.findByLabelText('Ingestão: Em andamento')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Ingestão/ })).not.toBeInTheDocument()
+    })
+
     it('expõe "Validação" como botão quando aguarda decisão humana', async () => {
         const onOpenValidation = vi.fn()
         render(

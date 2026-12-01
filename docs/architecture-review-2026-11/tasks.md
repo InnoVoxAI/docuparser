@@ -629,7 +629,8 @@ comportamento.
     gravar o marcador); core (documento existe / não existe / duplicado / marcador recente
     ignorado); reconcile (outro tenant não vira órfão).
 - **AR-62** (D-03b, depois) O com envia os bytes ao core, e o core grava no storage e cria
-  o documento numa transação.
+  o documento numa transação. **Feito** (32ª, opção (a): o com só grava no storage quando o core
+  não recebe, e o marcador + replay continuam).
 - **AR-63** Remover o `_auth` morto do backend-com (A5). **Feito** (26ª sessão, `63291951f`).
 - **AR-93** (A7) `POST /api/v1/email/messages` sem autenticação. **Fora desta revisão:** entra no plano próprio da ingestão por e-mail.
 - **AR-64** Autenticação por token interno nas rotas do backend-ocr (A3), mais NetworkPolicy

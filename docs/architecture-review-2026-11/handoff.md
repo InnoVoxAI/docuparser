@@ -58,8 +58,8 @@
 
 ## Próxima sessão (estado em 2026-12-01, 32ª sessão)
 
-**AR-95 e AR-92 feitos em `dev`, sem commit, sem bump e sem deploy. AR-74b em branches locais do
-repo k8s. AR-62 parado esperando decisão do usuário.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.
+**AR-95, AR-92, AR-96 e AR-62 commitados em `dev`, sem bump e sem deploy. AR-74b em branches
+locais do repo k8s.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.
 
 - **AR-95 (front):** `OcrIncompleteAlert` no painel de validação mostra as páginas não lidas e as
   lidas em parte, a partir de `ocr_metadata.completeness`. 7 testes novos. A suíte do front tem
@@ -73,12 +73,16 @@ repo k8s. AR-62 parado esperando decisão do usuário.** Tudo entra na 0.0.19 co
   header com token interno (`tenants/middleware.py:85`). E-mail, IMAP e WhatsApp devem tomar 400,
   gravar o marcador e entrar só pelo replay (5 a 15 min). Corrigido: `X-Tenant = tenant_slug or tenant_id`.
   No smoke de hml: e-mail com anexo gera `document_received_core_synced`, sem marcador.
-- **AR-62, desenho proposto (não implementado):** endpoint multipart novo no core; o core grava
-  em `document_original_key`, calcula sha256 e tamanho, cria Document + job numa transação e apaga o
-  objeto se der 409 ou rollback. O `document_id` gerado pelo com é a chave de idempotência (retry
-  com o mesmo id devolve o documento, não 409). O timeout de 15 s do com é curto para 20 MB. O IMAP
-  aceita anexo até 200 MB na configuração e o com corta em 20 MB. **Decisão do usuário: opção (a).** O caminho normal
-  manda os bytes ao core; só quando o core falha o com grava o original e o marcador, e o replay segue.
+- **AR-62 (feito, opção (a)):** o com manda evento + bytes em multipart para
+  `events/document-upload`; o core grava o original, confere sha256/tamanho/tenant e cria Document +
+  job, apagando o objeto no 409 ou erro. `document_id` repetido → 200. O com só grava no storage
+  quando o core não recebe (marcador + replay seguem) ou sem URL do core. Timeout novo de 60 s
+  (`DOCUPARSE_CORE_UPLOAD_TIMEOUT_SECONDS`). **No deploy, o core vai antes ou junto do com.**
+  No smoke de hml: upload e e-mail sem `pending-core-sync.json`, original gravado pelo core.
+
+Pendências: smokes (prod 0.0.18; hml da 0.0.19 com AR-88..96 e AR-62), merge do AR-74b depois da
+checagem no cluster, teste de modelo de visão, 14 testes do front quebrados ("Inbox"). O AR-93
+continua fora desta revisão.
 
 ## Estado anterior (31ª sessão), mantido como histórico
 

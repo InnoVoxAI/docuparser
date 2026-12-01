@@ -22,8 +22,10 @@ from rest_framework import status
 from rest_framework.decorators import (
     api_view,
     authentication_classes,
+    parser_classes,
     permission_classes,
 )
+from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from users.authentication import DocuparseAuthentication
 from users.permissions import require_any_permission, require_permission
@@ -50,7 +52,11 @@ from .serializers import (
     ValidationDecisionSerializer,
 )
 from .services import field_versioning
-from .services.document_received import ingest_document_received
+from .services.document_received import (
+    InvalidDocumentUpload,
+    ingest_document_received,
+    ingest_document_upload,
+)
 from .services.erp_flow import erp_states_for, prepare_after_approval
 from .services.event_consumers import DuplicateDocumentError
 from .services.langextract_client import LangExtractClient, extraction_metadata
@@ -283,6 +289,50 @@ def document_received_event_view(request):
         return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
     return Response(
         DocumentDetailSerializer(document).data, status=status.HTTP_201_CREATED
+    )
+
+
+@api_view(["POST"])
+@parser_classes([MultiPartParser])
+def document_upload_event_view(request):
+    """AR-62: o com manda o evento (campo `event`, JSON) e o arquivo (`file`).
+
+    201 quando cria, 200 quando o `document_id` já existe (nova tentativa do com),
+    409 no duplicado e 400 em evento ou arquivo inconsistentes.
+    """
+    auth_error = _internal_token_error(request)
+    if auth_error is not None:
+        return auth_error
+    upload = request.FILES.get("file")
+    raw_event = request.data.get("event")
+    if upload is None or not raw_event:
+        return Response(
+            {"detail": "campos 'event' e 'file' são obrigatórios"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        payload = json.loads(raw_event)
+    except (TypeError, ValueError):
+        return Response(
+            {"detail": "campo 'event' não é JSON válido"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    skip_auto = request.query_params.get("skip_auto_process", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    try:
+        document, created = ingest_document_upload(
+            payload, upload.read(), skip_auto_process=skip_auto
+        )
+    except DuplicateDocumentError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
+    except InvalidDocumentUpload as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(
+        DocumentDetailSerializer(document).data,
+        status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
     )
 
 

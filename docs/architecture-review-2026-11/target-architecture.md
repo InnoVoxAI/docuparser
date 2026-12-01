@@ -85,6 +85,10 @@ de 2 s, sem retry. Opções:
 serve como paliativo imediato: aumentar o timeout e pôr retry já fecha a maior parte do
 buraco.
 
+**Estado (2026-12-01):** (a) no ar desde a 0.0.18 (AR-60/61). (b) feito em `dev` no AR-62 numa
+forma híbrida: o caminho normal manda os bytes ao core (`events/document-upload`), e o com
+só grava no storage quando o core não recebe, mantendo o marcador e o replay como rede.
+
 ## 5. Diagrama-alvo
 
 ```

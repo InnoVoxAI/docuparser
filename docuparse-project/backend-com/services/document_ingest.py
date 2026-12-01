@@ -250,8 +250,12 @@ def _sync_document_received_to_core(
     headers = {"Content-Type": "application/json"}
     if settings.internal_service_token:
         headers["Authorization"] = f"Bearer {settings.internal_service_token}"
-        if tenant_slug:
-            headers["X-Tenant"] = tenant_slug
+        # AR-96: o core exige X-Tenant com o token interno. Só o upload manual
+        # tem slug (do JWT); e-mail, IMAP e WhatsApp mandam o tenant em
+        # `tenant_id`, que já é o slug (é ele que monta a chave no storage).
+        x_tenant = tenant_slug or str(event_payload.get("tenant_id") or "").strip()
+        if x_tenant:
+            headers["X-Tenant"] = x_tenant
     request = urllib.request.Request(
         url,
         data=body,

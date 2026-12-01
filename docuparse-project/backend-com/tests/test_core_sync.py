@@ -145,3 +145,27 @@ def test_timeout_env(monkeypatch, raw, expected) -> None:
         config._positive_float_env("DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS", 15.0)
         == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("tenant_slug", "expected"),
+    [("demo", "demo"), ("", "tenant-demo")],
+)
+def test_x_tenant_header_falls_back_to_event_tenant_id(
+    sync, monkeypatch, tenant_slug, expected
+) -> None:
+    """AR-96: e-mail, IMAP e WhatsApp não têm slug; sem X-Tenant o core devolve
+    400 e o documento só entrava pelo replay."""
+    seen = {}
+
+    def fake_urlopen(request, timeout):  # noqa: ANN001
+        seen["x_tenant"] = request.get_header("X-tenant")
+        return _Response()
+
+    monkeypatch.setattr(sync.urllib.request, "urlopen", fake_urlopen)
+    status = sync._sync_document_received_to_core(
+        PAYLOAD, tenant_slug=tenant_slug
+    ).status
+
+    assert status == "synced:201"
+    assert seen["x_tenant"] == expected

@@ -44,7 +44,7 @@
   AR-34; o worker da fila faz isso no próprio loop).
 - Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
   (padrão 2), e o processamento depende do processo `worker`.
-- A tag de imagem em hml e prod é a 0.0.18 (`main` @ `6bc76dd03d`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
+- A tag de imagem em hml é a 0.0.19 (`staging` @ `74cfd3f9c4`, 2026-12-01). Em prod continua a 0.0.18 (`main` @ `6bc76dd03d`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
 - Os testes do backend-com **falham com 401 quando rodados pelo `run_script.sh`**: o `.env`
   injeta credenciais que ativam a autenticação. Rode-os com `uv run --frozen --all-extras
@@ -56,7 +56,41 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-12-01, 32ª sessão)
+## Próxima sessão (estado em 2026-12-01, 33ª sessão)
+
+**0.0.19 com deploy em hml (PR #92, `staging` @ `74cfd3f9c4`), sem checagem no cluster ainda.
+Prod segue na 0.0.18.** Próximo passo: checar o hml e fazer o smoke das ARs da 0.0.19. Cada
+`kubectl` quem roda é o usuário, que cola o resultado; ação que mude o cluster só com confirmação.
+
+- Testes do front atualizados (`ac0ed21f25`): Frontend CI verde de novo (228 passed).
+- Versão 0.0.19 (`8178953aac`). O push em `dev` não dispara o Backend CI quando só a raiz muda;
+  o PR #92 rodou Backend + Frontend CI verdes, e o CI de `staging` (46717995066) fez os 4 deploys.
+- Repo k8s: 4 commits do CI Bot com a 0.0.19 em hml (`4105040`..`2c5cb04`), inclusive os
+  CronJobs e o worker. Nada no k8s precisou entrar antes.
+- Front: Cloudflare Pages (fora deste pipeline). O usuário publicou o front da 0.0.19.
+
+### Roteiro do smoke de hml da 0.0.19 (namespace `docuparser-hml`)
+1. Pods Ready em 0.0.19 sem restart; sync do ArgoCD feito; sem ERROR de startup no com (AR-94)
+   e no core.
+2. **AR-62 + AR-96, upload manual:** chega a VALIDATION_PENDING; no com,
+   `document_received_core_synced`, sem `pending-core-sync.json`; o original gravado pelo core.
+3. **AR-96, e-mail com anexo:** o mesmo, sem marcador e sem 400 de `X-Tenant`.
+4. **AR-62, duplicado:** reenviar o mesmo arquivo → 409, sem job novo e sem objeto órfão.
+5. **AR-88:** escaneado de 16+ páginas → 422 e OCR_FAILED na 1ª tentativa; um de ~15 páginas
+   termina antes de 300 s.
+6. **AR-89/95:** log do ocr com `openrouter_retry` se houver 429; num escaneado com página
+   perdida, `openrouter_ocr_incomplete` no ocr, `ocr_text_incomplete` no core e o aviso âmbar
+   (`OcrIncompleteAlert`) no painel de validação.
+7. **AR-92:** PDF sem camada de texto é tratado como `scanned_image` (vai ao OCR de visão).
+8. **AR-90:** documento sem schema → caixa "Sem extração" e `payload->>'outcome' = 'skipped_no_schema'`.
+9. **AR-91:** retry de extração → faixa de nova tentativa no modal enquanto o job está queued/running.
+10. CronJob do replay `Complete` com `errors=0`.
+
+Depois do smoke de hml: PR `staging` → `main` (prod recebe a 0.0.19), as mesmas checagens em
+prod, incluindo o smoke de prod da 0.0.18 (roteiro da 28ª). Depois, o AR-74b (checagem no cluster
+antes do merge) e o teste de modelo de visão. O AR-93 continua fora desta revisão.
+
+## Estado anterior (32ª sessão), mantido como histórico
 
 **AR-95, AR-92, AR-96 e AR-62 commitados em `dev`, sem bump e sem deploy. AR-74b em branches
 locais do repo k8s.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.

@@ -14,4 +14,6 @@ export type {
     DocumentClassification,
     LedgerAccountRef,
     EmailModalDoc,
+    OcrCompleteness,
+    OcrMetadata,
 } from '../../types'

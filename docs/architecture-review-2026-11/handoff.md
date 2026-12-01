@@ -56,7 +56,31 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-12-01, 31ª sessão)
+## Próxima sessão (estado em 2026-12-01, 32ª sessão)
+
+**AR-95 e AR-92 feitos em `dev`, sem commit, sem bump e sem deploy. AR-74b em branches locais do
+repo k8s. AR-62 parado esperando decisão do usuário.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.
+
+- **AR-95 (front):** `OcrIncompleteAlert` no painel de validação mostra as páginas não lidas e as
+  lidas em parte, a partir de `ocr_metadata.completeness`. 7 testes novos. A suíte do front tem
+  14 falhas **pré-existentes** (`flows.test.tsx`, `pagination.test.tsx`, não acham "Inbox").
+- **AR-92 (ocr):** sem camada de texto (`text_chars_total < 40`), o PDF vira `scanned_image` em vez
+  de cair no `digital_pdf` padrão. ocr 60 passed + 4 skipped.
+- **AR-74b (k8s):** `chore/docuparser-core-com-netpol-{hml,prod}`. Antes do merge, o usuário confere
+  no cluster que nenhum outro namespace chama core/com; depois do sync, smoke de UI, upload e CronJobs.
+- **AR-96 (feito, commitado):** o com só manda `X-Tenant` quando há `tenant_slug`
+  (`backend-com/services/document_ingest.py:253`), e só o upload manual preenche. O core exige o
+  header com token interno (`tenants/middleware.py:85`). E-mail, IMAP e WhatsApp devem tomar 400,
+  gravar o marcador e entrar só pelo replay (5 a 15 min). Corrigido: `X-Tenant = tenant_slug or tenant_id`.
+  No smoke de hml: e-mail com anexo gera `document_received_core_synced`, sem marcador.
+- **AR-62, desenho proposto (não implementado):** endpoint multipart novo no core; o core grava
+  em `document_original_key`, calcula sha256 e tamanho, cria Document + job numa transação e apaga o
+  objeto se der 409 ou rollback. O `document_id` gerado pelo com é a chave de idempotência (retry
+  com o mesmo id devolve o documento, não 409). O timeout de 15 s do com é curto para 20 MB. O IMAP
+  aceita anexo até 200 MB na configuração e o com corta em 20 MB. **Decisão do usuário: opção (a).** O caminho normal
+  manda os bytes ao core; só quando o core falha o com grava o original e o marcador, e o replay segue.
+
+## Estado anterior (31ª sessão), mantido como histórico
 
 **AR-89 feito em `dev`, sem bump e sem deploy.** Entra no próximo deploy (0.0.19), junto com
 AR-88, AR-94 e AR-90/91. Os smokes continuam pendentes: o de prod da 0.0.18 (roteiro na seção

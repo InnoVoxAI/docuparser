@@ -654,7 +654,8 @@ comportamento.
 - **AR-74** NetworkPolicy: só o core acessa o backend-ocr, e só o ingress acessa core e com.
   **Metade interna feita** (27ª): `chore/docuparser-ocr-netpol-{hml,prod}`. **AR-74b:** core e com
   só a partir do traefik (`kube-system`) e do próprio namespace, depois de confirmar que nenhum
-  outro namespace os chama.
+  outro namespace os chama. **AR-74b em branch** (32ª): `chore/docuparser-core-com-netpol-{hml,prod}`
+  (repo k8s, sem push); falta a checagem no cluster antes do merge.
 - **AR-75** Backups: `pg_dump` em CronJob, com retenção e teste de restore. Versionamento e
   lifecycle no bucket.
 - **AR-76** Dockerfiles de backend com `USER` não-root.

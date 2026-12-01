@@ -62,8 +62,12 @@
 locais do repo k8s.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.
 
 - **AR-95 (front):** `OcrIncompleteAlert` no painel de validação mostra as páginas não lidas e as
-  lidas em parte, a partir de `ocr_metadata.completeness`. 7 testes novos. A suíte do front tem
-  14 falhas **pré-existentes** (`flows.test.tsx`, `pagination.test.tsx`, não acham "Inbox").
+  lidas em parte, a partir de `ocr_metadata.completeness`. 7 testes novos.
+- **Front CI verde de novo (33ª sessão):** as 15 falhas antigas eram testes desatualizados, não
+  bug. `flows.test.tsx` e `pagination.test.tsx` abriam em `/`, que virou a Visão Geral sem
+  sidebar, e agora abrem na rota da tela (`navPath`). Em `registry-screens.test.tsx`, a
+  sincronização com propostas leva direto a `/registry-import` (`77e070400c`), e não mostra mais
+  o link "Revisar N propostas". Resultado: 228 passed, typecheck limpo e lint com 0 erros.
 - **AR-92 (ocr):** sem camada de texto (`text_chars_total < 40`), o PDF vira `scanned_image` em vez
   de cair no `digital_pdf` padrão. ocr 60 passed + 4 skipped.
 - **AR-74b (k8s):** `chore/docuparser-core-com-netpol-{hml,prod}`. Antes do merge, o usuário confere
@@ -81,7 +85,7 @@ locais do repo k8s.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.
   No smoke de hml: upload e e-mail sem `pending-core-sync.json`, original gravado pelo core.
 
 Pendências: smokes (prod 0.0.18; hml da 0.0.19 com AR-88..96 e AR-62), merge do AR-74b depois da
-checagem no cluster, teste de modelo de visão, 14 testes do front quebrados ("Inbox"). O AR-93
+checagem no cluster, teste de modelo de visão. O AR-93
 continua fora desta revisão.
 
 ## Estado anterior (31ª sessão), mantido como histórico

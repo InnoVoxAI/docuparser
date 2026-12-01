@@ -73,8 +73,8 @@ da 28ª) e o de hml das ARs novas, depois do deploy.
   A troca de modelo depois dos retries não acontece lá. Escolher outro fallback de visão é
   decisão do usuário (custo e qualidade).
 - **Falta:** o front mostrar o aviso de texto incompleto, que pode virar uma AR nova.
-- Testes: ocr 58 + 4 skipped (15 novos em `test_openrouter_retry.py`), core com
-  `test_process_ocr_stores_incomplete_text_marker`.
+- Testes: ocr 58 + 4 skipped (15 novos em `test_openrouter_retry.py`), suíte completa do core
+  com 786 passed (`test_process_ocr_stores_incomplete_text_marker` novo).
 - **Para validar no smoke de hml:** o log do ocr com `openrouter_retry ... status=429`. Num
   escaneado com página perdida, `openrouter_ocr_incomplete` no ocr e `ocr_text_incomplete` no
   core, e `ocr_metadata.completeness` no detalhe do documento.

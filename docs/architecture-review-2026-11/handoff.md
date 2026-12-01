@@ -79,7 +79,14 @@ da 28ª) e o de hml das ARs novas, depois do deploy.
   escaneado com página perdida, `openrouter_ocr_incomplete` no ocr e `ocr_text_incomplete` no
   core, e `ocr_metadata.completeness` no detalhe do documento.
 
-Pendências: AR-74b, AR-92, AR-62, aviso no front do AR-89. O AR-93 continua fora desta revisão.
+- **Teste de modelo de visão (a fazer, pedido do usuário):** o qwen2.5-vl-72b tem um único
+  provedor no OpenRouter (Parasail). O script `backend-ocr/scripts/compare_ocr_models.py` compara
+  candidatos com o prompt de produção (`--dry-run` não gasta créditos). Candidatos e critérios
+  na nota `features/Pendente - testar modelo de visão alternativo para o OCR`. Depois do teste,
+  trocar `OPENROUTER_FALLBACK_MODEL` no config-map de hml e prod.
+
+Pendências: AR-74b, AR-92, AR-62, aviso no front do AR-89, teste de modelo de visão. O AR-93
+continua fora desta revisão.
 
 ## Estado anterior (30ª sessão), mantido como histórico
 

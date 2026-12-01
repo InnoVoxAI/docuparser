@@ -603,7 +603,7 @@ comportamento.
 - **AR-61** Conferir se o `reconcile_storage` encontra arquivo sem `Document` e o importa.
   Se não, implementar. Agendar via CronJob.
   Desenho aprovado pelo usuário (24ª sessão, 2026-11-30, com as recomendações). **Implementado na 25ª
-  sessão** (AR-60 `fe8503e1b`, AR-61 em `dev`; k8s em `chore/docuparser-replay-pending`, sem push):
+  sessão** (AR-60 `fe8503e1b`, AR-61 em `dev`; CronJob no k8s #10; no ar em hml e prod com a 0.0.18 desde a 28ª sessão):
   - **AR-60 (com):** retry imediato só para falhas rápidas (conexão recusada/resetada, DNS,
     HTTP 502/503/504): até 3 tentativas, esperas de 0,5 s e 1,5 s, mesmo payload (o core é
     idempotente pelo `event_id`). Timeout (15 s, AR-68) e 4xx não repetem; 409 segue duplicado.
@@ -629,13 +629,14 @@ comportamento.
     gravar o marcador); core (documento existe / não existe / duplicado / marcador recente
     ignorado); reconcile (outro tenant não vira órfão).
 - **AR-62** (D-03b, depois) O com envia os bytes ao core, e o core grava no storage e cria
-  o documento numa transação.
+  o documento numa transação. **Feito** (32ª, opção (a): o com só grava no storage quando o core
+  não recebe, e o marcador + replay continuam).
 - **AR-63** Remover o `_auth` morto do backend-com (A5). **Feito** (26ª sessão, `63291951f`).
 - **AR-93** (A7) `POST /api/v1/email/messages` sem autenticação. **Fora desta revisão:** entra no plano próprio da ingestão por e-mail.
 - **AR-64** Autenticação por token interno nas rotas do backend-ocr (A3), mais NetworkPolicy
-  (AR-74). **Feito** (27ª sessão, `e879a7aea`; NetworkPolicy em branches do k8s, falta deploy).
+  (AR-74). **Feito e no ar** (27ª sessão, `e879a7aea`; 0.0.18 em `enforce` e NetworkPolicy, k8s #9/#11/#12/#13, em hml e prod na 28ª).
 - **AR-94** (A8) O com abre sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN` em qualquer ambiente: usar
-  `shared/docuparse_auth` e falhar fechado fora de dev, como o core.
+  `shared/docuparse_auth` e falhar fechado fora de dev, como o core. **Feito** (30ª sessão, em `dev`).
 - **AR-65** (D-07) Definir o dono da classificação. Restringir o classifier do backend-ocr
   à escolha de motor.
 
@@ -654,7 +655,8 @@ comportamento.
 - **AR-74** NetworkPolicy: só o core acessa o backend-ocr, e só o ingress acessa core e com.
   **Metade interna feita** (27ª): `chore/docuparser-ocr-netpol-{hml,prod}`. **AR-74b:** core e com
   só a partir do traefik (`kube-system`) e do próprio namespace, depois de confirmar que nenhum
-  outro namespace os chama.
+  outro namespace os chama. **AR-74b em branch** (32ª): `chore/docuparser-core-com-netpol-{hml,prod}`
+  (repo k8s, sem push); falta a checagem no cluster antes do merge.
 - **AR-75** Backups: `pg_dump` em CronJob, com retenção e teste de restore. Versionamento e
   lifecycle no bucket.
 - **AR-76** Dockerfiles de backend com `USER` não-root.

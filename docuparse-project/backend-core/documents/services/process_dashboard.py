@@ -357,6 +357,47 @@ def _execution_dict(task: TaskExecution) -> dict[str, Any]:
     }
 
 
+def _active_jobs_by_step(document: Document) -> dict[str, dict[str, Any]]:
+    """Job queued/running de OCR e de extração do documento (AR-91).
+
+    Uma TaskExecution só é gravada no fim da tentativa: sem isso, um retry na
+    fila aparece com o erro da tentativa anterior como se fosse o atual.
+    """
+    from django.db import connection
+    from jobqueue.models import ProcessingJob
+
+    jobs = ProcessingJob.objects.filter(
+        tenant_schema=getattr(connection, "schema_name", ""),
+        document_id=document.id,
+        step__in=sorted(RETRYABLE_STEPS),
+        status__in=ProcessingJob.ACTIVE_STATUSES,
+    ).order_by("id")
+    active: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        active.setdefault(
+            job.step,
+            {
+                "id": job.id,
+                "status": job.status,
+                "attempts": job.attempts,
+                "max_attempts": job.max_attempts,
+                "created_at": job.created_at.isoformat(),
+                "triggered_by": job.triggered_by or None,
+            },
+        )
+    return active
+
+
+def _latest_status(task: TaskExecution) -> str:
+    """Status da etapa pela execução mais recente. Uma extração `ok` que não
+    extraiu nada (AR-90: `payload.outcome = skipped_*`) vira SKIPPED."""
+    if task.status == "OK" and str(
+        (task.payload or {}).get("outcome") or ""
+    ).startswith("skipped"):
+        return "SKIPPED"
+    return task.status
+
+
 def build_pipeline_detail(document: Document) -> dict[str, Any]:
     """Agrupa o histórico de TaskExecution do documento nos "steps" fixos do
     diagrama do dashboard, mais uma caixa estática "register" (o registro do
@@ -385,13 +426,14 @@ def build_pipeline_detail(document: Document) -> dict[str, Any]:
         }
     ]
     implied_done = _STEPS_DONE_BY_STATUS.get(document.status, set())
+    active_jobs = _active_jobs_by_step(document)
     for key in STEP_ORDER:
         step_tasks = executions_by_step[key]
         # order_by("task_name", "-created_at") deixa o mais recente primeiro
         # dentro de cada grupo de task_name. Sem execução registrada, cai no
         # que o `status` do documento já implica (ver _STEPS_DONE_BY_STATUS).
         if step_tasks:
-            step_status = step_tasks[0].status
+            step_status = _latest_status(step_tasks[0])
         elif key in implied_done:
             step_status = "OK"
         else:
@@ -412,6 +454,7 @@ def build_pipeline_detail(document: Document) -> dict[str, Any]:
                 "status": step_status,
                 "retryable": key in RETRYABLE_STEPS,
                 "executions": [_execution_dict(t) for t in step_tasks],
+                "active_job": active_jobs.get(key),
             }
         )
 

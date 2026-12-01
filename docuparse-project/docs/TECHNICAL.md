@@ -619,7 +619,7 @@ marca os documentos presos.
 | `POST` | `/api/v1/whatsapp/poll` | Polling WhatsApp manual |
 | `GET` | `/health` | Health check |
 
-**Autenticação das rotas.** `documents/manual`, `email/poll` e `whatsapp/poll` passam por `_authenticate_caller`, que aceita o token interno (`DOCUPARSE_INTERNAL_SERVICE_TOKEN`, comparado com `hmac.compare_digest`) ou o JWT do usuário emitido pelo core (assinatura verificada com `SECRET_KEY`/`JWT_ALGORITHM`, `token_type=access`). Sem o token interno configurado, a rota fica aberta (dev/local). Um token só com a forma de JWT (três segmentos) não basta: o validador antigo que aceitava isso (`_auth`, nunca ligado a uma rota) saiu no AR-63. `email/webhook` e `whatsapp/webhook` validam a própria assinatura (`X-Docuparse-Signature`, comparado com `DOCUPARSE_EMAIL_WEBHOOK_TOKEN`/`DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN`). `/health` e `/ready` são abertos. **`email/messages` não tem autenticação** e nenhum código o chama (o polling IMAP processa os anexos no mesmo processo). Está registrado como AR-93 e vai ser tratado no plano próprio da ingestão por e-mail.
+**Autenticação das rotas.** `documents/manual`, `email/poll` e `whatsapp/poll` passam por `_authenticate_caller`, que aceita o token interno (`DOCUPARSE_INTERNAL_SERVICE_TOKEN`, comparado com `hmac.compare_digest`) ou o JWT do usuário emitido pelo core (assinatura verificada com `SECRET_KEY`/`JWT_ALGORITHM`, `token_type=access`). Sem o token interno configurado, a rota só abre com `DEPLOYMENT_ENVIRONMENT` de dev (`development`, `dev`, `local`, `test`); fora disso responde **503** e o startup loga um ERROR (ambiente ausente conta como produção, porque o k8s não o define). É a mesma regra do core (AR-02) e do backend-ocr (AR-64), via `shared/docuparse_auth` (AR-94). Um token só com a forma de JWT (três segmentos) não basta: o validador antigo que aceitava isso (`_auth`, nunca ligado a uma rota) saiu no AR-63. `email/webhook` e `whatsapp/webhook` validam a própria assinatura (`X-Docuparse-Signature`, comparado com `DOCUPARSE_EMAIL_WEBHOOK_TOKEN`/`DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN`). `/health` e `/ready` são abertos. **`email/messages` não tem autenticação** e nenhum código o chama (o polling IMAP processa os anexos no mesmo processo). Está registrado como AR-93 e vai ser tratado no plano próprio da ingestão por e-mail.
 
 Após receber um documento, o `backend-com` publica um `document.received` via HTTP POST para `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
 
@@ -660,9 +660,9 @@ Só o backend-core chama o backend-ocr e o langextract-service (pod web: lista d
 | Token não configurado fora de dev | 503 e ERROR `internal_token_not_configured` (mais um ERROR no startup) |
 | Token não configurado com `DEPLOYMENT_ENVIRONMENT` dev/local/test | aberto |
 
-`/health`, `/ready` (probes) e `/` ficam abertos. O 401 vira `PermanentServiceError` no core, e o documento falha sem retry. Por isso, num rollout em que o core antigo ainda chama sem o token, e numa rotação do token, use `warn` e volte para `enforce` depois que os `internal_token_missing` pararem. A troca na ConfigMap só vale depois de um `kubectl rollout restart` do ocr e do langextract.
+`/health`, `/ready` (probes) e `/` ficam abertos. O 401 vira `PermanentServiceError` no core, e o documento falha sem retry. Por isso, num rollout em que o core antigo ainda chama sem o token, e numa rotação do token, use `warn` e volte para `enforce` depois que os `internal_token_missing` pararem. A troca na ConfigMap só vale depois de um `kubectl rollout restart` do ocr e do langextract, e o restart tem que vir **depois** do sync do ArgoCD: confira antes com `kubectl -n <ns> get cm docuparser-config -o jsonpath='{.data.DOCUPARSE_INTERNAL_TOKEN_MODE}'`. O modo não aparece no log de startup (é lido da env a cada request); para confirmar o que vale no pod, `kubectl -n <ns> exec deploy/docuparser-ocr -- printenv DOCUPARSE_INTERNAL_TOKEN_MODE`. Em hml e prod está em `enforce` desde 2026-11-30 (0.0.18).
 
-No k8s, a NetworkPolicy `docuparser-ocr-ingress`/`docuparser-langextract-ingress` (`apps/docuparser/{hml,prod}/network-policy.yaml`) só deixa entrar os pods `app=docuparser-core` e `app=docuparser-core-worker` (AR-74, metade interna). Core e com ainda não têm policy (AR-74b).
+No k8s, a NetworkPolicy `docuparser-ocr-ingress`/`docuparser-langextract-ingress` (`apps/docuparser/{hml,prod}/network-policy.yaml`) só deixa entrar os pods `app=docuparser-core` e `app=docuparser-core-worker` (AR-74, metade interna). Core e com ainda não têm policy (AR-74b). O controlador de NetworkPolicy do k3s (kube-router) está ativo (validado em 2026-11-30 em hml e prod) e **rejeita** o tráfego bloqueado: do pod do com, uma chamada ao ocr dá `Connection refused` na hora, não timeout. Teste: `kubectl -n <ns> exec deploy/docuparser-com -- python -c "import urllib.request as u; u.urlopen('http://docuparser-ocr:8080/health', timeout=5)"` deve falhar, e o mesmo do `deploy/docuparser-core -c docuparser-core` deve dar 200. As probes do kubelet passam.
 
 ### Engines de OCR disponíveis
 
@@ -690,7 +690,9 @@ de a próxima ser gerada. O pico de memória é de uma página (~26 MB de bitmap
 as cópias), e não cresce com o número de páginas. Antes, todas as páginas iam para uma lista:
 um PDF escaneado de 170 páginas pedia uns 4 GB e o pod morria por OOM (limit de 1536Mi).
 
-Antes de renderizar, o número de páginas é comparado com `OCR_MAX_SCANNED_PAGES` (padrão 30).
+Antes de renderizar, o número de páginas é comparado com `OCR_MAX_SCANNED_PAGES` (padrão 15; era 30 até o AR-88:
+a ~17 s por página no OpenRouter, um PDF de 23 páginas levou 383 s e o core já tinha desistido em
+300 s, com a chamada paga perdida; 15 páginas dão ~255 s).
 Acima dele, `ScannedPdfTooLargeError` sobe sem fallback (o tesseract esbarraria no mesmo
 limite; o fallback do Docling com texto escasso também falha em vez de devolver o texto pobre),
 e a rota responde **422** com "PDF escaneado com N páginas excede o limite de M páginas". O core
@@ -706,6 +708,32 @@ latência por página observada nos logs (`OpenRouter page_N: X chars`).
 
 ## Serviço de Extração (`langextract-service`)
 
+
+### Retry do OpenRouter e texto incompleto (AR-89)
+
+Cada chamada ao OpenRouter no OCR por imagem passa por `_post_openrouter`
+(`infrastructure/engines/openrouter_engine.py`):
+
+- **Repete:** HTTP 429, 500, 502, 503, 504, corpo 200 com `{"error": {"code": ...}}` (o
+  OpenRouter devolve assim alguns erros do provedor) e erro de conexão. **Não repete:**
+  timeout de leitura (já consumiu `timeout_s`) e os outros 4xx.
+- **Espera:** o `Retry-After` em segundos, se vier; senão 2 s, 4 s… mais até 1 s de jitter, com
+  teto de `OPENROUTER_RETRY_MAX_WAIT_SECONDS`. Um `Retry-After` maior que o teto desiste na hora.
+- **Prazo:** `process_document` fixa o prazo do pedido em `OCR_DOCUMENT_BUDGET_SECONDS` desde a
+  chegada (passa ao engine como `deadline_monotonic`, guardado num `ContextVar`). Retry que
+  terminaria depois do prazo não é feito: o core desiste em `DOCUPARSE_OCR_TIMEOUT_SECONDS`.
+- **Outro modelo:** esgotados os retries do primário com erro transitório, a página vai para
+  `OPENROUTER_FALLBACK_MODEL` (`_fallback_reason=primary_model_transient_error`). Só funciona
+  se o fallback for outro modelo; em hml e prod hoje os dois são o mesmo qwen.
+
+A página que ainda falha não derruba o documento, mas entra em `_meta.completeness`:
+`{complete, pages_total, pages_failed, pages_truncated}`. Conta como falha o erro na chamada, o
+JSON ilegível e a página vazia no primário cujo fallback falhou (`fallback_error`). Página vazia
+confirmada pelos dois modelos é página em branco. Texto incompleto gera WARNING
+`openrouter_ocr_incomplete` no ocr. A resposta de `/api/v1/process` traz o resumo em
+`ocr_completeness` (None nos outros engines e quando o fallback não substituiu o texto do
+Docling). O core loga WARNING `ocr_text_incomplete` e grava o resumo em `ocr.completeness` no
+JSON do texto bruto, que aparece no `ocr_metadata` do detalhe do documento. O status não muda.
 ### Tecnologia
 
 | Item | Valor |
@@ -1229,8 +1257,12 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | URL base da API |
 | `OPENROUTER_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo de visão para OCR |
 | `OPENROUTER_FALLBACK_MODEL` | `qwen/qwen2.5-vl-72b-instruct` | Modelo fallback |
-| `OCR_MAX_SCANNED_PAGES` | `30` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37) |
+| `OCR_MAX_SCANNED_PAGES` | `15` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37). Tem de caber em `DOCUPARSE_OCR_TIMEOUT_SECONDS` a ~17 s por página (AR-88) |
 | `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` | `15` | Timeout do aviso síncrono do backend-com ao core (`BACKEND_CORE_DOCUMENT_RECEIVED_URL`). Estourou: `core_sync_status=timeout`, e o core pode ter criado o documento (AR-68) |
+| `DOCUPARSE_OCR_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao backend-ocr (`/api/v1/process`). Permanente como o da extração; fica abaixo do drain de 330 s do worker. Subir só junto com o drain (AR-88) |
+| `OPENROUTER_RETRY_MAX_ATTEMPTS` | `3` | Tentativas por modelo e por página no OCR do OpenRouter para 429/5xx/conexão (backend-ocr, AR-89) |
+| `OPENROUTER_RETRY_MAX_WAIT_SECONDS` | `20` | Teto da espera entre tentativas; `Retry-After` maior que isso desiste sem esperar (AR-89) |
+| `OCR_DOCUMENT_BUDGET_SECONDS` | `270` | Prazo do pedido de OCR para os retries do OpenRouter (backend-ocr). Tem de ficar abaixo de `DOCUPARSE_OCR_TIMEOUT_SECONDS`; subir junto com ele (AR-89) |
 | `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 

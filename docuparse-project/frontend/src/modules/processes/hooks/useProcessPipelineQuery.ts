@@ -13,9 +13,8 @@ async function fetchPipeline(documentId: string): Promise<ProcessPipeline> {
 /**
  * Detalhe do diagrama pro documento selecionado. Poll curto enquanto algum
  * step ainda estiver PENDING — limitação honesta: como uma TaskExecution só
- * é gravada ao FINAL da tentativa, não existe hoje um estado "rodando agora"
- * distinguível de "ainda não começou"; ambos aparecem como PENDING até a
- * task terminar (ou até o usuário disparar um retry manual).
+ * é gravada ao FINAL da tentativa, o "rodando agora" vem do `active_job` da
+ * etapa (AR-91), que também mantém o poll ligado.
  */
 export function useProcessPipelineQuery(documentId: string | null) {
     const query = useQuery({
@@ -28,8 +27,11 @@ export function useProcessPipelineQuery(documentId: string | null) {
             // Só re-busca enquanto a *ingestão* (ocr/extração) ainda está em
             // andamento. "Validação" e "Classificação" ficam PENDING esperando
             // ação humana / etapa externa — não vale ficar batendo no servidor.
+            // Um job ativo (retry na fila ou rodando, AR-91) também conta.
             const ingesting = currentData.steps.some(
-                (step) => (step.key === 'ocr' || step.key === 'extraction') && step.status === 'PENDING',
+                (step) =>
+                    (step.key === 'ocr' || step.key === 'extraction') &&
+                    (step.status === 'PENDING' || Boolean(step.active_job)),
             )
             return ingesting ? 3000 : false
         },

@@ -233,6 +233,18 @@ def _classify_pdf(content: bytes, name_signals: dict[str, bool]) -> str:
             )
             return CLASS_HANDWRITTEN_COMPLEX
 
+        # AR-92: sem camada de texto não há o que o docling ler. Escaneado limpo
+        # (poucas arestas, is_image_like=False em todas as páginas) chegava aqui
+        # e virava digital_pdf; só funcionava pelo fallback de texto escasso.
+        if text_chars_total < 40:
+            logger.info(
+                "PDF classified as SCANNED_IMAGE: no text layer "
+                "(text_chars_total=%s image_like_ratio=%.2f)",
+                text_chars_total,
+                image_like_ratio,
+            )
+            return CLASS_SCANNED_IMAGE
+
         _ = avg_table_score  # Mantido para extensões futuras de roteamento.
         logger.info(
             f"\nLinha 4 CLASS_DIGITAL_PDF by text_chars_total: {text_chars_total}\n"

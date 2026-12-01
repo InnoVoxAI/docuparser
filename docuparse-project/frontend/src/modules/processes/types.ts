@@ -97,7 +97,9 @@ export type StepExecutionStatus = 'OK' | 'ERROR'
 // 'REJECTED' só existe no nível do step (validation_decision quando o
 // documento foi rejeitado) — a execução em si sempre foi bem-sucedida
 // (StepExecutionStatus), o rejeitado é o resultado de negócio, não a task.
-export type StepStatus = StepExecutionStatus | 'PENDING' | 'REJECTED'
+// 'SKIPPED' (AR-90): a extração terminou sem chamar o LLM (ex.: sem schema
+// para o layout). A execução é OK; o motivo vem em `payload.outcome`.
+export type StepStatus = StepExecutionStatus | 'PENDING' | 'REJECTED' | 'SKIPPED'
 
 export interface StepExecution {
     task_id: string
@@ -119,12 +121,25 @@ export interface StepExecution {
     payload: Record<string, unknown>
 }
 
+/** Job da fila ainda não concluído (AR-91). A TaskExecution só existe no fim
+ * da tentativa: enquanto o job está aqui, a última execução é a anterior. */
+export interface ActiveJob {
+    id: number
+    status: 'queued' | 'running'
+    attempts: number
+    max_attempts: number
+    created_at: string
+    triggered_by: string | null
+}
+
 export interface ProcessStep {
     key: StepKey
     label: string
     status: StepStatus
     retryable: boolean
     executions: StepExecution[]
+    /** Só em `ocr` e `extraction`; null sem job ativo. */
+    active_job?: ActiveJob | null
 }
 
 export interface ProcessPipeline {

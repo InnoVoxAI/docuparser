@@ -1,5 +1,6 @@
 """AR-66: o com só publica `document.received` depois do core, e no 409 de duplicado
-apaga o original e não publica nada."""
+não publica nada. Desde o AR-62 o com não grava o original antes do core, então
+no 409 não há o que apagar."""
 
 from __future__ import annotations
 
@@ -72,9 +73,7 @@ def _http_409(*args, **kwargs):  # noqa: ANN002, ANN003
     )
 
 
-def test_duplicate_publishes_nothing_and_deletes_the_original(
-    ingest, monkeypatch
-) -> None:
+def test_duplicate_publishes_nothing_and_writes_nothing(ingest, monkeypatch) -> None:
     document_ingest, run, _calls, storage, bus = ingest
     monkeypatch.setattr(document_ingest.urllib.request, "urlopen", _http_409)
 
@@ -100,18 +99,20 @@ def test_duplicate_still_raises_when_the_delete_fails(ingest, monkeypatch) -> No
 def test_event_is_published_after_the_core_answers(ingest, monkeypatch, status) -> None:
     document_ingest, run, calls, storage, bus = ingest
 
-    def fake_sync(event_payload, **kwargs):  # noqa: ANN001, ANN003
+    def fake_sync(event_payload, content, **kwargs):  # noqa: ANN001, ANN003
         calls.append("core")
         return document_ingest.CoreSyncResult(
             status, "boom" if "synced" not in status else "", 1
         )
 
-    monkeypatch.setattr(document_ingest, "_sync_document_received_to_core", fake_sync)
+    monkeypatch.setattr(document_ingest, "_upload_document_to_core", fake_sync)
 
     result = run()
 
     assert calls == ["core", "publish"]
     assert bus.published[0][0] == "document.received"
     assert result["core_sync_status"] == status
-    # timeout/failed deixam o marcador de pendência ao lado do original (AR-60).
-    assert len(storage.objects) == (2 if status in ("timeout", "failed") else 1)
+    # AR-62: com o core respondendo, o com não grava nada (o core grava). Sem core
+    # ligado, só o original. Em timeout/failed, original e marcador (AR-60).
+    expected = {"synced:201": 0, "disabled": 1, "timeout": 2, "failed": 2}[status]
+    assert len(storage.objects) == expected

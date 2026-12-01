@@ -152,7 +152,17 @@ class ProcessDashboardAPITests(TestCase):
             patch.dict(os.environ, {"DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir}),
             self.settings(DOCUPARSE_LOCAL_STORAGE_DIR=storage_dir),
         ):
+            # Com schema: sem ele a extração é pulada e a etapa fica SKIPPED
+            # (AR-90), coberto em test_extraction_without_schema_is_skipped_not_ok.
+            schema = SchemaConfig.objects.create(
+                schema_id="generico", version="v1", definition={"fields": ["valor"]}
+            )
+            LayoutConfig.objects.create(
+                layout="generico_padrao", document_type="", schema_config=schema
+            )
             document_ok = self._create_document_with_file(storage_dir, "ok.pdf")
+            document_ok.layout = "generico_padrao"
+            document_ok.save(update_fields=["layout"])
             document_error = self._create_document_with_file(storage_dir, "error.pdf")
 
             with (
@@ -759,6 +769,77 @@ class ProcessDashboardAPITests(TestCase):
         assert step["executions"][0]["payload"]["notes"] == "Documento ilegível"
         # internal id, no value to the dashboard user — must not leak through
         assert "validation_decision_id" not in step["executions"][0]["payload"]
+
+    def test_extraction_without_schema_is_skipped_not_ok(self) -> None:
+        """AR-90: sem schema, a extração termina sem chamar o LLM. O job fica
+        `done`, mas com `payload.outcome`, e a etapa aparece SKIPPED (não OK)."""
+        with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            patch.dict(os.environ, {"DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir}),
+            self.settings(DOCUPARSE_LOCAL_STORAGE_DIR=storage_dir),
+        ):
+            document = self._create_document_with_file(storage_dir, "sem-schema.pdf")
+
+            with (
+                patch("documents.services.ocr_processor.OCRClient") as ocr_client_class,
+                patch(
+                    "documents.services.ocr_processor.LangExtractClient"
+                ) as langextract_class,
+            ):
+                ocr_client_class.return_value.process_document.return_value = {
+                    "raw_text": "capítulo 1, era uma vez",
+                    "document_type": "digital_pdf",
+                    "engine_used": "mock",
+                }
+                _run_pipeline(document.id, self.tenant)
+                langextract_class.return_value.extract_with_schema.assert_not_called()
+
+            job = ProcessingJob.objects.get(
+                document_id=document.id, step=ProcessingJob.Step.EXTRACTION
+            )
+            assert job.status == "done"
+            assert job.payload["outcome"] == "skipped_no_schema"
+
+            document.refresh_from_db()
+            assert document.status == Document.Status.OCR_COMPLETED
+
+            response = self.client.get(reverse("document-pipeline", args=[document.id]))
+            steps = {s["key"]: s for s in response.json()["steps"]}
+            assert steps["ocr"]["status"] == "OK"
+            assert steps["extraction"]["status"] == "SKIPPED"
+            execution = steps["extraction"]["executions"][0]
+            assert execution["status"] == "OK"
+            assert execution["payload"]["outcome"] == "skipped_no_schema"
+            assert execution["payload"]["document_type"] == "digital_pdf"
+
+    def test_pipeline_exposes_the_active_job_of_each_step(self) -> None:
+        """AR-91: um retry na fila ainda não tem TaskExecution. O pipeline
+        expõe o job ativo para o front não mostrar o erro antigo como atual."""
+        from jobqueue.services import enqueue
+
+        job, _ = enqueue(
+            self.document_no_history,
+            ProcessingJob.Step.EXTRACTION,
+            triggered_by=self.user.username,
+        )
+
+        response = self.client.get(
+            reverse("document-pipeline", args=[self.document_no_history.id])
+        )
+        steps = {s["key"]: s for s in response.json()["steps"]}
+        assert steps["ocr"]["active_job"] is None
+        active = steps["extraction"]["active_job"]
+        assert active["id"] == job.id
+        assert active["status"] == "queued"
+        assert active["triggered_by"] == self.user.username
+        assert "active_job" not in steps["register"]
+
+        ProcessingJob.objects.filter(id=job.id).update(status="done")
+        response = self.client.get(
+            reverse("document-pipeline", args=[self.document_no_history.id])
+        )
+        steps = {s["key"]: s for s in response.json()["steps"]}
+        assert steps["extraction"]["active_job"] is None
 
     def test_retry_rejects_when_one_is_already_running_for_the_same_step(self) -> None:
         """Regression: a slow retry that the client gives up on and re-fires

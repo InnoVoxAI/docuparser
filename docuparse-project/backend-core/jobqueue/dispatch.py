@@ -67,10 +67,13 @@ class StepResult:
     error_message: str = ""
     # O documento mudou de status e a etapa não pode gravar: job `cancelled`.
     cancelled: bool = False
+    # Sucesso sem efeito, por exemplo `skipped_no_schema` na extração (AR-90).
+    # O worker grava em `ProcessingJob.payload["outcome"]`.
+    outcome: str = ""
 
     @classmethod
-    def success(cls) -> StepResult:
-        return cls(ok=True)
+    def success(cls, outcome: str = "") -> StepResult:
+        return cls(ok=True, outcome=outcome)
 
     @classmethod
     def status_changed(cls, message: str) -> StepResult:
@@ -173,7 +176,7 @@ def _run_task(job: ClaimedJob, task_fn: Any, *args: Any, **kwargs: Any) -> StepR
         current_attempt_override.reset(attempt_token)
 
     if result.status == "ok":
-        return StepResult.success()
+        return StepResult.success(str((result.payload or {}).get("outcome") or ""))
     if result.error.type == STATUS_CHANGED_ERROR:
         return StepResult.status_changed(result.error.message)
     return StepResult(

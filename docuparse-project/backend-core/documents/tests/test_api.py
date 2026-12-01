@@ -242,6 +242,45 @@ class DocumentsAPITests(TestCase):
             "classification_engine_preprocessing_hints": {},
         }
 
+    def test_process_ocr_stores_incomplete_text_marker(self) -> None:
+        """AR-89: páginas perdidas no OCR (429 esgotado) chegam como
+        `ocr_completeness` e ficam no `ocr_metadata` do documento."""
+        completeness = {
+            "complete": False,
+            "pages_total": 3,
+            "pages_failed": ["page_2"],
+            "pages_truncated": [],
+        }
+        with (
+            tempfile.TemporaryDirectory() as storage_dir,
+            patch.dict(os.environ, {"DOCUPARSE_LOCAL_STORAGE_DIR": storage_dir}),
+            self.settings(DOCUPARSE_LOCAL_STORAGE_DIR=storage_dir),
+        ):
+            stored = LocalStorage(storage_dir).put_bytes(
+                document_original_key(self.tenant.slug, str(self.document.id)),
+                b"%PDF original",
+            )
+            self.document.file_uri = stored.uri
+            self.document.save(update_fields=["file_uri"])
+            with (
+                patch("documents.services.ocr_processor.OCRClient") as client_class,
+                self.assertLogs(
+                    "documents.services.ocr_processor", level="WARNING"
+                ) as logs,
+            ):
+                client_class.return_value.process_document.return_value = {
+                    "raw_text": "paginas 1 e 3",
+                    "document_type": "scanned_image",
+                    "engine_used": "openrouter",
+                    "ocr_completeness": completeness,
+                }
+
+                response = _process_ocr(self.document.id)
+
+        assert response.json()["ocr_metadata"]["completeness"] == completeness
+        assert any("ocr_text_incomplete" in line for line in logs.output)
+        assert any("pages_failed=page_2" in line for line in logs.output)
+
     def test_process_ocr_auto_extracts_with_matching_layout(self) -> None:
         """Serviço do job de OCR (o endpoint `process-ocr` saiu no AR-34).
         document.layout resolves a LayoutConfig -> SchemaConfig (highest

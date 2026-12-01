@@ -59,7 +59,7 @@ def test_503_is_retried_with_backoff_and_the_same_payload(
 ) -> None:
     bodies = _script(monkeypatch, sync, [_http(503), _http(503), _Response()])
 
-    result = sync._sync_document_received_to_core(PAYLOAD)
+    result = sync._upload_document_to_core(PAYLOAD, b"%PDF fake")
 
     assert result.status == "synced:201"
     assert result.attempts == 3
@@ -83,7 +83,7 @@ def test_fast_failures_stop_after_three_attempts(
     bodies = _script(monkeypatch, sync, [error, error, error, _Response()])
 
     with caplog.at_level(logging.WARNING, logger=sync.logger.name):
-        result = sync._sync_document_received_to_core(PAYLOAD)
+        result = sync._upload_document_to_core(PAYLOAD, b"%PDF fake")
 
     assert result.status == "failed"
     assert result.attempts == 3
@@ -109,7 +109,7 @@ def test_timeout_and_non_transient_http_are_not_retried(
 ) -> None:
     bodies = _script(monkeypatch, sync, [error, _Response()])
 
-    result = sync._sync_document_received_to_core(PAYLOAD)
+    result = sync._upload_document_to_core(PAYLOAD, b"%PDF fake")
 
     assert result.status == status
     assert result.attempts == 1
@@ -124,7 +124,7 @@ def test_409_after_a_retry_is_still_a_duplicate(sync, monkeypatch) -> None:
     _script(monkeypatch, sync, [_http(503), conflict])
 
     with pytest.raises(sync.DuplicateDocumentError, match="duplicado"):
-        sync._sync_document_received_to_core(PAYLOAD)
+        sync._upload_document_to_core(PAYLOAD, b"%PDF fake")
 
 
 # -- marcador de pendência -------------------------------------------------

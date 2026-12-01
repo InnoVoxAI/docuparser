@@ -1,14 +1,14 @@
-import { AlertTriangle, Check, ChevronRight, Clock, Loader2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronRight, CircleSlash, Clock, Loader2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ProcessPipeline, ProcessStep, StepKey } from '../types'
 
-type BoxState = 'pending' | 'current' | 'done' | 'error' | 'rejected'
+type BoxState = 'pending' | 'current' | 'done' | 'error' | 'rejected' | 'skipped'
 
 interface BoxModel {
     key: 'queue' | 'ingestion' | 'validation' | 'classification'
     label: string
     state: BoxState
-    /** Caixa clicável? Só "Ingestão" em erro e "Validação" aguardando ação. */
+    /** Caixa clicável? Só "Ingestão" em erro ou sem extração e "Validação" aguardando ação. */
     action: 'logs' | 'validate' | null
     hint: string
 }
@@ -19,6 +19,7 @@ const STATE_STYLES: Record<BoxState, string> = {
     done: 'border-emerald-300 bg-emerald-50 text-emerald-800',
     error: 'border-red-300 bg-red-50 text-red-800',
     rejected: 'border-red-300 bg-red-50 text-red-800',
+    skipped: 'border-amber-300 bg-amber-50 text-amber-800',
 }
 
 const STATE_ICON: Record<BoxState, LucideIcon> = {
@@ -27,6 +28,7 @@ const STATE_ICON: Record<BoxState, LucideIcon> = {
     done: Check,
     error: AlertTriangle,
     rejected: AlertTriangle,
+    skipped: CircleSlash,
 }
 
 const STATE_TEXT: Record<BoxState, string> = {
@@ -35,6 +37,7 @@ const STATE_TEXT: Record<BoxState, string> = {
     done: 'Concluído',
     error: 'Erro',
     rejected: 'Rejeitado',
+    skipped: 'Sem extração',
 }
 
 function stepByKey(steps: ProcessStep[]): Record<StepKey, ProcessStep | undefined> {
@@ -57,8 +60,12 @@ function deriveBoxes(pipeline: ProcessPipeline): BoxModel[] {
     const classification = byKey.classification
 
     const ingestionStarted = Boolean(ocr && (ocr.status !== 'PENDING' || ocr.executions.length > 0))
-    const ingestionError = ocr?.status === 'ERROR' || extraction?.status === 'ERROR'
+    // Retry na fila ou rodando (AR-91): o erro anterior não é o estado atual.
+    const ingestionActive = Boolean(ocr?.active_job || extraction?.active_job)
+    const ingestionError = !ingestionActive && (ocr?.status === 'ERROR' || extraction?.status === 'ERROR')
     const ingestionDone = ocr?.status === 'OK' && extraction?.status === 'OK'
+    // AR-90: OCR feito, extração terminada sem chamar o LLM (ex.: sem schema).
+    const ingestionSkipped = !ingestionActive && ocr?.status === 'OK' && extraction?.status === 'SKIPPED'
 
     const queue: BoxModel = {
         key: 'queue',
@@ -70,16 +77,20 @@ function deriveBoxes(pipeline: ProcessPipeline): BoxModel[] {
 
     let ingestionState: BoxState = 'pending'
     if (ingestionError) ingestionState = 'error'
+    else if (ingestionSkipped) ingestionState = 'skipped'
+    else if (ingestionActive) ingestionState = 'current'
     else if (ingestionDone) ingestionState = 'done'
     else if (ingestionStarted) ingestionState = 'current'
     const ingestion: BoxModel = {
         key: 'ingestion',
         label: 'Ingestão',
         state: ingestionState,
-        action: ingestionError ? 'logs' : null,
+        action: ingestionError || ingestionSkipped ? 'logs' : null,
         hint: ingestionError
             ? 'Ocorreu um erro durante o processamento. Clique para ver os detalhes.'
-            : 'Leitura e interpretação do documento.',
+            : ingestionSkipped
+              ? 'O texto foi lido, mas nenhum campo foi extraído. Clique para ver o motivo.'
+              : 'Leitura e interpretação do documento.',
     }
 
     let validationState: BoxState = 'pending'
@@ -140,7 +151,9 @@ function Box({
         return (
             <button type="button" onClick={onOpenLogs} className={`${className} hover:brightness-95`} title={box.hint}>
                 {body}
-                <span className="mt-0.5 text-xs font-normal opacity-70">Ver logs do erro</span>
+                <span className="mt-0.5 text-xs font-normal opacity-70">
+                    {box.state === 'skipped' ? 'Ver o motivo' : 'Ver logs do erro'}
+                </span>
             </button>
         )
     }

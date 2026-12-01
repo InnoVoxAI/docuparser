@@ -44,15 +44,183 @@
   AR-34; o worker da fila faz isso no próprio loop).
 - Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
   (padrão 2), e o processamento depende do processo `worker`.
-- A tag de imagem em hml e prod é a 0.0.17 (`main` @ `18ce17b0e`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
+- A tag de imagem em hml e prod é a 0.0.18 (`main` @ `6bc76dd03d`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
 - Os testes do backend-com **falham com 401 quando rodados pelo `run_script.sh`**: o `.env`
   injeta credenciais que ativam a autenticação. Rode-os com `uv run --frozen --all-extras
   pytest -q`, sem o `.env`, como faz o CI (22 passed em 2026-11-27).
+- Mudança na ConfigMap só chega ao pod com `kubectl rollout restart`, e o restart tem que vir **depois**
+  do sync do ArgoCD (um só app, `docuparser`, cobre hml e prod). Confira o valor com `kubectl get cm`
+  antes, e no pod com `printenv` depois. Na 28ª o primeiro restart de hml subiu ainda em `warn`.
+- Em grep de logs, `401` casa com portas (`10.42.0.1:40172`). Use `'" 401'` para o access log.
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 27ª sessão)
+## Próxima sessão (estado em 2026-12-01, 32ª sessão)
+
+**AR-95, AR-92, AR-96 e AR-62 commitados em `dev`, sem bump e sem deploy. AR-74b em branches
+locais do repo k8s.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.
+
+- **AR-95 (front):** `OcrIncompleteAlert` no painel de validação mostra as páginas não lidas e as
+  lidas em parte, a partir de `ocr_metadata.completeness`. 7 testes novos.
+- **Front CI verde de novo (33ª sessão):** as 15 falhas antigas eram testes desatualizados, não
+  bug. `flows.test.tsx` e `pagination.test.tsx` abriam em `/`, que virou a Visão Geral sem
+  sidebar, e agora abrem na rota da tela (`navPath`). Em `registry-screens.test.tsx`, a
+  sincronização com propostas leva direto a `/registry-import` (`77e070400c`), e não mostra mais
+  o link "Revisar N propostas". Resultado: 228 passed, typecheck limpo e lint com 0 erros.
+- **AR-92 (ocr):** sem camada de texto (`text_chars_total < 40`), o PDF vira `scanned_image` em vez
+  de cair no `digital_pdf` padrão. ocr 60 passed + 4 skipped.
+- **AR-74b (k8s):** `chore/docuparser-core-com-netpol-{hml,prod}`. Antes do merge, o usuário confere
+  no cluster que nenhum outro namespace chama core/com; depois do sync, smoke de UI, upload e CronJobs.
+- **AR-96 (feito, commitado):** o com só manda `X-Tenant` quando há `tenant_slug`
+  (`backend-com/services/document_ingest.py:253`), e só o upload manual preenche. O core exige o
+  header com token interno (`tenants/middleware.py:85`). E-mail, IMAP e WhatsApp devem tomar 400,
+  gravar o marcador e entrar só pelo replay (5 a 15 min). Corrigido: `X-Tenant = tenant_slug or tenant_id`.
+  No smoke de hml: e-mail com anexo gera `document_received_core_synced`, sem marcador.
+- **AR-62 (feito, opção (a)):** o com manda evento + bytes em multipart para
+  `events/document-upload`; o core grava o original, confere sha256/tamanho/tenant e cria Document +
+  job, apagando o objeto no 409 ou erro. `document_id` repetido → 200. O com só grava no storage
+  quando o core não recebe (marcador + replay seguem) ou sem URL do core. Timeout novo de 60 s
+  (`DOCUPARSE_CORE_UPLOAD_TIMEOUT_SECONDS`). **No deploy, o core vai antes ou junto do com.**
+  No smoke de hml: upload e e-mail sem `pending-core-sync.json`, original gravado pelo core.
+
+Pendências: smokes (prod 0.0.18; hml da 0.0.19 com AR-88..96 e AR-62), merge do AR-74b depois da
+checagem no cluster, teste de modelo de visão. O AR-93
+continua fora desta revisão.
+
+## Estado anterior (31ª sessão), mantido como histórico
+
+**AR-89 feito em `dev`, sem bump e sem deploy.** Entra no próximo deploy (0.0.19), junto com
+AR-88, AR-94 e AR-90/91. Os smokes continuam pendentes: o de prod da 0.0.18 (roteiro na seção
+da 28ª) e o de hml das ARs novas, depois do deploy.
+
+- **AR-89, no ocr:** retry por chamada ao OpenRouter para 429, 5xx de gateway, erro no corpo 200
+  e erro de conexão. São 3 tentativas, com backoff ou o `Retry-After`, e nenhum retry passa de
+  `OCR_DOCUMENT_BUDGET_SECONDS` (270 s desde a chegada do pedido). Depois disso, a página vai
+  para o modelo de fallback. A página que falha mesmo assim entra em
+  `ocr_completeness.pages_failed` (truncada em `pages_truncated`).
+- **No core:** o resumo fica em `ocr.completeness` no JSON do texto bruto, e portanto no
+  `ocr_metadata` da API, mais o WARNING `ocr_text_incomplete`. O status não muda.
+- **Atenção:** em hml e prod, `OPENROUTER_MODEL` e `OPENROUTER_FALLBACK_MODEL` são o mesmo qwen.
+  A troca de modelo depois dos retries não acontece lá. Escolher outro fallback de visão é
+  decisão do usuário (custo e qualidade).
+- **Falta:** o front mostrar o aviso de texto incompleto, que pode virar uma AR nova.
+- Testes: ocr 58 + 4 skipped (15 novos em `test_openrouter_retry.py`), suíte completa do core
+  com 786 passed (`test_process_ocr_stores_incomplete_text_marker` novo).
+- **Para validar no smoke de hml:** o log do ocr com `openrouter_retry ... status=429`. Num
+  escaneado com página perdida, `openrouter_ocr_incomplete` no ocr e `ocr_text_incomplete` no
+  core, e `ocr_metadata.completeness` no detalhe do documento.
+
+- **Teste de modelo de visão (a fazer, pedido do usuário):** o qwen2.5-vl-72b tem um único
+  provedor no OpenRouter (Parasail). O script `backend-ocr/scripts/compare_ocr_models.py` compara
+  candidatos com o prompt de produção (`--dry-run` não gasta créditos). Candidatos e critérios
+  na nota `features/Pendente - testar modelo de visão alternativo para o OCR`. Depois do teste,
+  trocar `OPENROUTER_FALLBACK_MODEL` no config-map de hml e prod.
+
+Pendências: AR-74b, AR-92, AR-62, aviso no front do AR-89, teste de modelo de visão. O AR-93
+continua fora desta revisão.
+
+## Estado anterior (30ª sessão), mantido como histórico
+
+**AR-88 (opção 1) e AR-94 feitos em `dev`, sem bump e sem deploy.** Junto com AR-90/91
+(`e41fe1f3b`), tudo isso entra no próximo deploy (0.0.19). Os smokes continuam pendentes: o de
+prod da 0.0.18 (roteiro na seção da 28ª) e o de hml das ARs novas, depois do deploy.
+
+- **AR-88:** padrão de `OCR_MAX_SCANNED_PAGES` 30 → 15 (o k8s não define a chave, então vale
+  em hml e prod). Timeout do core no OCR em `DOCUPARSE_OCR_TIMEOUT_SECONDS` (padrão 300; só
+  subir junto com o drain de 330 s). OCR assíncrono fica para depois.
+- **AR-94:** o com sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN` responde 503 fora de dev/local/test
+  (ERROR no startup e por request). Compose (`development`) e CI (`test`) já definem o ambiente;
+  hml/prod têm o token no secret.
+- Testes: ocr 43 + 4 skipped, com 65, suíte completa do core com 785 passed
+  (`test_ocr_client` com 2 novos). Rodando com o `run_script.sh`, 9 testes do com falham também sem estas
+  mudanças: o `.env` local interfere (token e diretórios); com ambiente limpo passam.
+- **Para validar no smoke de hml:** escaneado de 16+ páginas → 422 e OCR_FAILED na 1ª
+  tentativa; um de ~15 páginas termina antes dos 300 s.
+
+Pendências: AR-74b, AR-89, AR-92, AR-62. O AR-93 continua fora desta revisão.
+
+## Estado anterior (29ª sessão), mantido como histórico
+
+**AR-90 e AR-91 commitados direto em `dev` (`e41fe1f3b`), sem bump e sem deploy.** A 0.0.18 continua no ar em
+hml e prod. Os smokes ainda estão pendentes: o de prod (roteiro abaixo) e o de hml destas duas
+ARs, que vem depois do próximo deploy. O usuário quis codificar antes de fazer qualquer smoke.
+
+- **AR-90:** a extração que termina sem chamar o LLM continua `done` no job (sem migration, escolha
+  do usuário), mas grava `payload.outcome` (`skipped_no_schema`, `skipped_no_text`,
+  `skipped_unreadable_text`, `skipped_disabled`). O pipeline mostra a etapa como `SKIPPED`, e o
+  front mostra a caixa Ingestão âmbar ("Sem extração"), clicável, com o motivo e "Tentar extração
+  de novo". O caminho do outcome: `auto_extract_after_ocr` → payload do TaskExecution →
+  `StepResult.outcome` → `Outcome.outcome` → `_finalize`.
+- **AR-91:** o pipeline expõe `active_job` em `ocr`/`extraction`. Com um job ativo, a Ingestão fica
+  "Em andamento", o poll continua e o modal mostra a faixa de nova tentativa, pinta os erros antigos
+  de cinza como "tentativa anterior" e esconde o retry. O cabeçalho mostra o nome e o id do documento.
+- Testes: suíte completa do core com 783 passed e o módulo processes do front com 37 passed.
+  `test_dashboard_reflects_full_pipeline_and_can_retry` ganhou um schema, porque afirmava `OK`
+  numa extração sem schema.
+- **Para validar no próximo smoke de hml:** um documento sem schema (livro digital) termina com a
+  caixa "Sem extração" e o job com `payload->>'outcome' = 'skipped_no_schema'`; num retry de
+  extração, o modal mostra a faixa enquanto o job está queued/running.
+
+Pendências fora do smoke: AR-74b, AR-88, AR-89, AR-92, AR-62 e AR-94. O AR-93 continua fora
+desta revisão.
+
+## Estado anterior (28ª sessão), mantido como histórico
+
+**0.0.18 no ar em hml e prod (28ª sessão), com o ocr e o langextract em `enforce` e a
+NetworkPolicy interna (AR-74) ativa nos dois ambientes.** Passos 1 a 7 do plano da 27ª feitos e
+checados. **Próximo passo: o smoke de prod das ARs (passo 8).** Cada ação que mude o cluster
+(scale, mudar env, `kubectl exec` que escreva) só com a confirmação do usuário, e ele roda o
+`kubectl` e cola o resultado.
+
+Como foi:
+- `dev`: bump `051993fda` (Backend CI 46478053971 verde). `staging` pelo PR #91 (`6bc76dd03d`, CI
+  46489098404). `main` por fast-forward para o mesmo commit (CI 46504171354). Os dois CIs não
+  rodaram juntos.
+- Repo k8s (`origin/main` = `fa3d197`): #9 `warn` (`1944e1c`) e #10 CronJob do replay (`725acab`)
+  antes do build; os commits do CI Bot com a 0.0.18 (4 em hml, depois os de prod); #11 `enforce`
+  (`7599270`); #12 netpol hml (`eb9e117`); #13 netpol prod (`fa3d197`). Todas as branches
+  `chore/docuparser-*` da 27ª estão mergeadas.
+- hml e prod: pods Ready em 0.0.18 sem restart; upload até VALIDATION_PENDING; lista de engines
+  carrega; CronJob do replay `Complete` com `errors=0` (os jobs anteriores falharam na 0.0.17 com
+  `Unknown command: 'replay_pending_ingest'`, esperado, e ficam no histórico do CronJob).
+- `internal_token_missing`: **zero** nos dois ambientes, também durante o drain. O worker 0.0.17
+  não chamou o ocr nem o langextract enquanto encerrava, então o modo `warn` não chegou a ser
+  exercitado. Depois do upload, nenhum 401 nem `PermanentServiceError` no core e no worker.
+- `enforce`: `printenv DOCUPARSE_INTERNAL_TOKEN_MODE` = `enforce` nos pods do ocr e do langextract
+  em hml e prod; upload processa depois do restart. Em hml o primeiro restart veio antes do sync
+  do ArgoCD e subiu em `warn`; foi refeito depois do sync.
+- NetworkPolicy: core → ocr `/health` 200; com → ocr `Connection refused` imediato (o kube-router
+  do k3s **rejeita**, não descarta). Isso confirma que o k3s não roda com
+  `--disable-network-policy`. Probes passam e o upload processa nos dois ambientes.
+
+### Roteiro do smoke de prod (passo 8, namespace `docuparser`)
+Também cobre o que faltou da 0.0.17 em prod (upload até VALIDATION_PENDING e duplicado).
+1. **Duplicado:** reenviar o mesmo arquivo → 409, sem job novo.
+2. **AR-68:** no log do com, `document_received_core_synced ... elapsed_ms=` (INFO aparece); numa
+   extração, o langextract loga com `document_id`.
+3. **AR-60/61 (roteiro da 25ª):** com o core fora por um instante (por exemplo
+   `kubectl -n docuparser scale deploy/docuparser-core --replicas=0`, upload pela API do com,
+   `--replicas=1`; **ação no cluster, pedir confirmação**), conferir:
+   - no com: `document_received_core_sync_failed ... attempt=3/3` e o upload respondendo;
+   - no MinIO: `documents/{slug}/{id}/pending-core-sync.json`;
+   - de 5 a 15 min depois: `replay_pending_ingest_marker ... outcome=imported` no job do CronJob
+     `docuparser-core-replay-pending`, o documento criado e o marcador apagado.
+   O upload com o core fora precisa ir direto ao com (a UI passa pelo core). Alternativa sem
+   derrubar o core: apontar `BACKEND_CORE_DOCUMENT_RECEIVED_URL` para uma URL errada e reiniciar o
+   com (também ação no cluster).
+4. **AR-63:** upload manual no com com `Authorization: Bearer aaa.bbb.ccc` → 401.
+5. **AR-64:** do pod do core, `GET http://docuparser-ocr:8080/api/v1/engines` sem header → 401, e
+   com `Bearer errado` → 401 (o core passa pela NetworkPolicy). A UI listando engines já prova o
+   caminho com o token certo.
+6. **AR-74:** já checado na 28ª; repetir só o teste negativo do com se algo mudar.
+
+Pendências fora do smoke: AR-74b (policy do core e do com), AR-88..92, AR-62, AR-94. O AR-93
+(`/api/v1/email/messages`) fica fora desta revisão.
+
+---
+
+## Estado anterior (27ª sessão), mantido como histórico
 
 **AR-64 feito (27ª sessão)**, commit `e879a7aea` direto em `dev`, com o desenho aprovado na
 mesma sessão. Nada foi para o cluster, e a versão segue 0.0.17 no código. **Próximo passo: bump

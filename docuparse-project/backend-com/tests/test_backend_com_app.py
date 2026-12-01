@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 from email.message import EmailMessage
 
+import pytest
 from api.app import app
 from docuparse_events import LocalJsonlEventBus
 from docuparse_storage import LocalStorage
@@ -687,3 +688,47 @@ def test_health_responds_while_email_poll_blocks(monkeypatch) -> None:
 
     assert health.status_code == 200
     assert released_in_time == [True]
+
+
+@pytest.mark.parametrize("environment", [None, "production", "hml"])
+def test_manual_upload_fails_closed_without_token_outside_dev(
+    monkeypatch, tmp_path, environment
+) -> None:
+    # AR-94: antes, sem DOCUPARSE_INTERNAL_SERVICE_TOKEN, o com abria em qualquer
+    # ambiente. Agora só em dev/local/test; fora disso 503, mesmo com JWT válido.
+    _point_backend_com_to_tmp(monkeypatch, tmp_path)
+    from api import app as app_module
+
+    monkeypatch.setattr(app_module.settings, "internal_service_token", "")
+    if environment is None:
+        monkeypatch.delenv("DEPLOYMENT_ENVIRONMENT", raising=False)
+    else:
+        monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", environment)
+    client = TestClient(app)
+
+    upload = client.post(
+        "/api/v1/documents/manual",
+        files={"file": ("fixture.pdf", b"%PDF fake", "application/pdf")},
+    )
+    poll = client.post("/api/v1/email/poll")
+
+    assert upload.status_code == 503
+    assert poll.status_code == 503
+
+
+@pytest.mark.parametrize("environment", ["development", "dev", "local", "test"])
+def test_manual_upload_open_without_token_in_dev(
+    monkeypatch, tmp_path, environment
+) -> None:
+    _point_backend_com_to_tmp(monkeypatch, tmp_path)
+    from api import app as app_module
+
+    monkeypatch.setattr(app_module.settings, "internal_service_token", "")
+    monkeypatch.setenv("DEPLOYMENT_ENVIRONMENT", environment)
+
+    response = TestClient(app).post(
+        "/api/v1/documents/manual",
+        files={"file": ("fixture.pdf", b"%PDF fake", "application/pdf")},
+    )
+
+    assert response.status_code == 200

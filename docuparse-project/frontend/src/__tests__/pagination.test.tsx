@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from './mocks/server'
 import { paginatedDocuments } from './mocks/handlers'
 import { renderApp } from './utils'
+import { navPath } from '../app/navigation'
 
 // US1 / T006 — controles de paginação server-side (navegação, posição, reset ao
 // buscar, limites desabilitados), exercitados pela tela Inbox real com MSW.
@@ -47,9 +48,10 @@ function makeDocs(n: number) {
     }))
 }
 
+// "/" é a Visão Geral de Processos, sem sidebar: abre direto a rota da Inbox.
 async function openInbox() {
     const user = userEvent.setup()
-    renderApp()
+    renderApp(navPath('inbox'))
     await user.click((await screen.findAllByText('Inbox'))[0])
     return user
 }

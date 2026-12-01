@@ -89,6 +89,24 @@ export interface DocumentClassification {
     updated_at: string
 }
 
+/** AR-89: o OCR por imagem do OpenRouter mede quais páginas não leu. Os rótulos
+ * vêm como `page_N` (ou `image_N` para imagem avulsa). */
+export interface OcrCompleteness {
+    complete: boolean
+    pages_total: number
+    pages_failed: string[]
+    pages_truncated: string[]
+}
+
+/** `ocr_metadata` do DocumentDetailSerializer; `completeness` só existe quando o
+ * engine mede (hoje, o OpenRouter). */
+export interface OcrMetadata {
+    engine_used?: string
+    classification?: string
+    preprocessing_hint?: string
+    completeness?: OcrCompleteness
+}
+
 export interface Document {
     id: string
     status: DocumentStatus
@@ -107,6 +125,7 @@ export interface Document {
     active_field_version_number: number | null
     full_transcription?: string
     full_transcription_formatted?: string
+    ocr_metadata?: OcrMetadata
     rejection_notes?: string | null
     decision_date?: string | null
     approved_at?: string | null

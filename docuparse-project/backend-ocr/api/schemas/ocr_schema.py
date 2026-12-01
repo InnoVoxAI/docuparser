@@ -85,6 +85,13 @@ class OCRResponse(BaseModel):
     # Metadados do processamento
     document_type: str = Field(..., description="Tipo de documento classificado")
     engine_used: str = Field(..., description="Engine OCR utilizado")
+    ocr_completeness: dict[str, Any] | None = Field(
+        None,
+        description=(
+            "Completude do texto no OCR por imagem do OpenRouter (AR-89): complete, "
+            "pages_total, pages_failed, pages_truncated. None para os outros engines."
+        ),
+    )
     preprocessing_hint: str = Field(
         "", description="Hint de pre-processamento escolhido para o engine OCR"
     )

@@ -100,6 +100,19 @@ def process_document_ocr(
 
     raw_text = result.get("raw_text") or result.get("raw_text_fallback") or ""
     raw_text_formatted = result.get("raw_text_formatted", "")
+    # AR-89: páginas que o OCR não conseguiu ler (429 esgotado, JSON ilegível)
+    # ou que vieram truncadas. O documento segue, mas o texto fica marcado.
+    ocr_completeness = result.get("ocr_completeness")
+    if isinstance(ocr_completeness, dict) and ocr_completeness.get("complete") is False:
+        logger.warning(
+            "ocr_processor: ocr_text_incomplete | document_id=%s | tenant=%s | "
+            "pages_total=%s | pages_failed=%s | pages_truncated=%s",
+            document_id,
+            tenant_slug,
+            ocr_completeness.get("pages_total"),
+            ",".join(ocr_completeness.get("pages_failed") or []) or "-",
+            ",".join(ocr_completeness.get("pages_truncated") or []) or "-",
+        )
 
     _log_step(
         "storage_write",
@@ -123,6 +136,12 @@ def process_document_ocr(
             "preprocessing_hint": result.get("preprocessing_hint", ""),
             "classification_engine_preprocessing_hints": result.get(
                 "classification_engine_preprocessing_hints", {}
+            ),
+            # Só o OCR por imagem do OpenRouter mede; os outros engines não mandam.
+            **(
+                {"completeness": ocr_completeness}
+                if isinstance(ocr_completeness, dict)
+                else {}
             ),
         },
         "processed_at": timezone.now().isoformat(),

@@ -37,7 +37,10 @@ from infrastructure.engines.deepseek_engine import DeepSeekEngine
 from infrastructure.engines.docling_engine import DoclingEngine
 from infrastructure.engines.easyocr_engine import EasyOCREngine
 from infrastructure.engines.llamaparse_engine import LlamaParseEngine
-from infrastructure.engines.openrouter_engine import OpenRouterOCREngine
+from infrastructure.engines.openrouter_engine import (
+    OpenRouterOCREngine,
+    document_budget_seconds,
+)
 from infrastructure.engines.paddle_engine import PaddleOCREngine
 from infrastructure.engines.tesseract_engine import TesseractEngine
 from infrastructure.engines.trocr_engine import TrOCREngine
@@ -96,6 +99,9 @@ def process_document(
         Dict estruturado com texto bruto de OCR e metadados
     """
     start_time = time.time()
+    # Prazo do pedido para os retries do OpenRouter (AR-89), contado desde a
+    # chegada: no fallback por texto escasso o Docling já gastou parte dele.
+    deadline_monotonic = time.monotonic() + document_budget_seconds()
     logger.info(f"Processando documento: {filename} ({len(file_bytes)} bytes)")
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -135,6 +141,7 @@ def process_document(
             "doc_type": doc_type,
             "filename": filename,
             "timeout_s": timeout_s,
+            "deadline_monotonic": deadline_monotonic,
         }
         ocr_result = engine.process(file_bytes, metadata)
         logger.info(f"OCR executado com sucesso pelo engine: {engine_name}")
@@ -210,8 +217,17 @@ def process_document(
                 )
                 engine_name = f"docling_with_{image_fallback_name}_fallback"
                 doc_type = "scanned_image"
+                fallback_completeness = (fallback_result.get("_meta") or {}).get(
+                    "completeness"
+                ) or {}
                 logger.info(
-                    f"Fallback por texto escasso bem-sucedido: engine={engine_name}"
+                    "Fallback por texto escasso concluído: engine=%s texto_substituido=%s "
+                    "completo=%s paginas_com_falha=%s paginas_truncadas=%s",
+                    engine_name,
+                    (ocr_result.get("_meta") or {}).get("fallback_raw_text_replaced"),
+                    fallback_completeness.get("complete", "n/a"),
+                    ",".join(fallback_completeness.get("pages_failed") or []) or "-",
+                    ",".join(fallback_completeness.get("pages_truncated") or []) or "-",
                 )
             except ScannedPdfTooLargeError:
                 # PDF sem texto útil e grande demais para o OCR por imagem (AR-37):
@@ -221,6 +237,15 @@ def process_document(
                 logger.warning(f"Fallback por texto escasso falhou: {fallback_e}")
 
     field_positions = {}
+
+    # Completude do texto (AR-89): só vale se o texto devolvido é o do engine que a
+    # mediu. Num fallback que não substituiu o texto, ela fala de outro texto.
+    final_meta = ocr_result.get("_meta") or {}
+    ocr_completeness = final_meta.get("completeness")
+    if final_meta.get("fallback_triggered") and not final_meta.get(
+        "fallback_raw_text_replaced"
+    ):
+        ocr_completeness = None
 
     # ──────────────────────────────────────────────────────────────────────────
     # 6. CONSTRUIR RESPONSE FINAL
@@ -238,6 +263,7 @@ def process_document(
         "raw_text_formatted": ocr_result.get("raw_text_formatted", ""),
         "document_type": doc_type,
         "engine_used": engine_name,
+        "ocr_completeness": ocr_completeness,
         "preprocessing_hint": preprocessing_hint,
         "classification_engine_preprocessing_hints": classification_engine_preprocessing_hints,
         "processing_time_seconds": round(processing_time, 2),

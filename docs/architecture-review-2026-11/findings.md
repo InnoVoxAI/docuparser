@@ -44,7 +44,7 @@ Pacotes compartilhados, copiados em cada imagem via `PYTHONPATH` (sem versão):
 | P5 | S2 | **Não há coordenação entre réplicas.** Cada pod tem seu pool. Hoje há uma réplica, então o problema não aparece. Escalar quebra a hipótese implícita. | 🔎 |
 | P6 | S2 | **Threads sem `_with_fresh_connection`.** `_run_erp_dispatch` e `_run_langextract_safely` não fecham nem renovam a conexão, ao contrário da regra criada no incidente de 24/11. | 🔎 `processing_queue.py:~180` |
 | P7 | S3 | Código morto e perigoso: `start_document_ocr_thread` cria uma thread daemon sem tenant e não tem chamadores. | 🔎 `ocr_processor.py:447-457` |
-| P8 | S2 | Não há rate limit, backoff para 429 nem circuit breaker para o OpenRouter (OCR e extração). O único retry é o fallback de modelo para texto vazio. | 🔎 `backend-ocr/.../openrouter_engine.py:350-404` |
+| P8 | S2 | Não há rate limit, backoff para 429 nem circuit breaker para o OpenRouter (OCR e extração). O único retry é o fallback de modelo para texto vazio. **Parcial (AR-89, 31ª):** o OCR ganhou retry com backoff/`Retry-After` para 429/5xx dentro do prazo do pedido; semáforo de concorrência, circuit breaker e a extração continuam no AR-54. | 🔎 `backend-ocr/.../openrouter_engine.py` (`_post_openrouter`) |
 
 **Diagnóstico:** essa é a principal fraqueza arquitetural. Falta uma **fila de jobs durável**
 com estado persistido, retry classificado e idempotência por documento e etapa. Ver

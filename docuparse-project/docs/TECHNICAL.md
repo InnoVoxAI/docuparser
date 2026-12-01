@@ -708,6 +708,32 @@ latência por página observada nos logs (`OpenRouter page_N: X chars`).
 
 ## Serviço de Extração (`langextract-service`)
 
+
+### Retry do OpenRouter e texto incompleto (AR-89)
+
+Cada chamada ao OpenRouter no OCR por imagem passa por `_post_openrouter`
+(`infrastructure/engines/openrouter_engine.py`):
+
+- **Repete:** HTTP 429, 500, 502, 503, 504, corpo 200 com `{"error": {"code": ...}}` (o
+  OpenRouter devolve assim alguns erros do provedor) e erro de conexão. **Não repete:**
+  timeout de leitura (já consumiu `timeout_s`) e os outros 4xx.
+- **Espera:** o `Retry-After` em segundos, se vier; senão 2 s, 4 s… mais até 1 s de jitter, com
+  teto de `OPENROUTER_RETRY_MAX_WAIT_SECONDS`. Um `Retry-After` maior que o teto desiste na hora.
+- **Prazo:** `process_document` fixa o prazo do pedido em `OCR_DOCUMENT_BUDGET_SECONDS` desde a
+  chegada (passa ao engine como `deadline_monotonic`, guardado num `ContextVar`). Retry que
+  terminaria depois do prazo não é feito: o core desiste em `DOCUPARSE_OCR_TIMEOUT_SECONDS`.
+- **Outro modelo:** esgotados os retries do primário com erro transitório, a página vai para
+  `OPENROUTER_FALLBACK_MODEL` (`_fallback_reason=primary_model_transient_error`). Só funciona
+  se o fallback for outro modelo; em hml e prod hoje os dois são o mesmo qwen.
+
+A página que ainda falha não derruba o documento, mas entra em `_meta.completeness`:
+`{complete, pages_total, pages_failed, pages_truncated}`. Conta como falha o erro na chamada, o
+JSON ilegível e a página vazia no primário cujo fallback falhou (`fallback_error`). Página vazia
+confirmada pelos dois modelos é página em branco. Texto incompleto gera WARNING
+`openrouter_ocr_incomplete` no ocr. A resposta de `/api/v1/process` traz o resumo em
+`ocr_completeness` (None nos outros engines e quando o fallback não substituiu o texto do
+Docling). O core loga WARNING `ocr_text_incomplete` e grava o resumo em `ocr.completeness` no
+JSON do texto bruto, que aparece no `ocr_metadata` do detalhe do documento. O status não muda.
 ### Tecnologia
 
 | Item | Valor |
@@ -1234,6 +1260,9 @@ Arquivo: `docuparse-project/.env`
 | `OCR_MAX_SCANNED_PAGES` | `15` | Máximo de páginas de um PDF no OCR por imagem (backend-ocr). Acima disso: HTTP 422, sem renderizar, e o documento vai para OCR_FAILED na 1ª tentativa (AR-37). Tem de caber em `DOCUPARSE_OCR_TIMEOUT_SECONDS` a ~17 s por página (AR-88) |
 | `DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS` | `15` | Timeout do aviso síncrono do backend-com ao core (`BACKEND_CORE_DOCUMENT_RECEIVED_URL`). Estourou: `core_sync_status=timeout`, e o core pode ter criado o documento (AR-68) |
 | `DOCUPARSE_OCR_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao backend-ocr (`/api/v1/process`). Permanente como o da extração; fica abaixo do drain de 330 s do worker. Subir só junto com o drain (AR-88) |
+| `OPENROUTER_RETRY_MAX_ATTEMPTS` | `3` | Tentativas por modelo e por página no OCR do OpenRouter para 429/5xx/conexão (backend-ocr, AR-89) |
+| `OPENROUTER_RETRY_MAX_WAIT_SECONDS` | `20` | Teto da espera entre tentativas; `Retry-After` maior que isso desiste sem esperar (AR-89) |
+| `OCR_DOCUMENT_BUDGET_SECONDS` | `270` | Prazo do pedido de OCR para os retries do OpenRouter (backend-ocr). Tem de ficar abaixo de `DOCUPARSE_OCR_TIMEOUT_SECONDS`; subir junto com ele (AR-89) |
 | `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
 | `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
 

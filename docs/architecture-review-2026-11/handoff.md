@@ -56,7 +56,32 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-11-30, 30ª sessão)
+## Próxima sessão (estado em 2026-12-01, 31ª sessão)
+
+**AR-89 feito em `dev`, sem bump e sem deploy.** Entra no próximo deploy (0.0.19), junto com
+AR-88, AR-94 e AR-90/91. Os smokes continuam pendentes: o de prod da 0.0.18 (roteiro na seção
+da 28ª) e o de hml das ARs novas, depois do deploy.
+
+- **AR-89, no ocr:** retry por chamada ao OpenRouter para 429, 5xx de gateway, erro no corpo 200
+  e erro de conexão. São 3 tentativas, com backoff ou o `Retry-After`, e nenhum retry passa de
+  `OCR_DOCUMENT_BUDGET_SECONDS` (270 s desde a chegada do pedido). Depois disso, a página vai
+  para o modelo de fallback. A página que falha mesmo assim entra em
+  `ocr_completeness.pages_failed` (truncada em `pages_truncated`).
+- **No core:** o resumo fica em `ocr.completeness` no JSON do texto bruto, e portanto no
+  `ocr_metadata` da API, mais o WARNING `ocr_text_incomplete`. O status não muda.
+- **Atenção:** em hml e prod, `OPENROUTER_MODEL` e `OPENROUTER_FALLBACK_MODEL` são o mesmo qwen.
+  A troca de modelo depois dos retries não acontece lá. Escolher outro fallback de visão é
+  decisão do usuário (custo e qualidade).
+- **Falta:** o front mostrar o aviso de texto incompleto, que pode virar uma AR nova.
+- Testes: ocr 58 + 4 skipped (15 novos em `test_openrouter_retry.py`), core com
+  `test_process_ocr_stores_incomplete_text_marker`.
+- **Para validar no smoke de hml:** o log do ocr com `openrouter_retry ... status=429`. Num
+  escaneado com página perdida, `openrouter_ocr_incomplete` no ocr e `ocr_text_incomplete` no
+  core, e `ocr_metadata.completeness` no detalhe do documento.
+
+Pendências: AR-74b, AR-92, AR-62, aviso no front do AR-89. O AR-93 continua fora desta revisão.
+
+## Estado anterior (30ª sessão), mantido como histórico
 
 **AR-88 (opção 1) e AR-94 feitos em `dev`, sem bump e sem deploy.** Junto com AR-90/91
 (`e41fe1f3b`), tudo isso entra no próximo deploy (0.0.19). Os smokes continuam pendentes: o de

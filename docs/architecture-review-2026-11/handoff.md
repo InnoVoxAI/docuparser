@@ -56,7 +56,17 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-12-01, 33ª sessão)
+## Próxima sessão (estado em 2026-12-02, 35ª sessão)
+
+**AR-97 feito em `dev`, sem bump e sem deploy** (linha no `work_in_progress.md`). É o bug do badge
+"Erro" que continuava depois de um retry que deu certo. O dashboard agora só conta o ERROR que ainda
+é a última execução da etapa. O langextract trata `Connection reset by peer` como falha que ganha
+nova tentativa (503). `metadata.extraction` perde o erro antigo quando começa uma nova tentativa. O
+modal numera as tentativas pela ordem na etapa e mostra o erro superado como "tentativa anterior".
+Entra na próxima versão (0.0.20), junto com o que mais vier. O resto do plano abaixo não muda:
+terminar o smoke de hml (passos 3 e 5), `staging`→`main` e AR-74b.
+
+## Estado anterior (33ª e 34ª sessões)
 
 **0.0.19 com deploy em hml (PR #92, `staging` @ `74cfd3f9c4`), sem checagem no cluster ainda.
 Prod segue na 0.0.18.** Próximo passo: checar o hml e fazer o smoke das ARs da 0.0.19. Cada

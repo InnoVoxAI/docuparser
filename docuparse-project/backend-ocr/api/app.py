@@ -47,6 +47,7 @@ _load_project_env()
 
 configure_tracing("backend-ocr")
 
+from application.process_document import ENGINE_REGISTRY  # noqa: E402
 from domain.engine_resolver import ENGINE_DEFAULTS  # noqa: E402
 
 from api.internal_auth import (  # noqa: E402
@@ -116,26 +117,43 @@ async def health_check():
 
 @app.get("/ready")
 async def readiness_check():
-    """Readiness check for configured OCR profile dependencies."""
+    """Readiness (AR-72): os motores padrão carregaram e a config deles existe.
+
+    Os motores são registrados no import (`ENGINE_REGISTRY`); um que falhou ao
+    carregar não volta sozinho, então o pod fica fora do Service e o rolling
+    deploy para na versão anterior em vez de servir OCR quebrado."""
+    default_engines = sorted(set(ENGINE_DEFAULTS.values()))
+    engines_missing = [name for name in default_engines if name not in ENGINE_REGISTRY]
     missing: list[str] = []
-    if "openrouter" in set(ENGINE_DEFAULTS.values()):
+    if "openrouter" in default_engines:
         missing.extend(
             name
             for name in ("OPENROUTER_API_KEY", "OPENROUTER_MODEL")
             if not os.getenv(name, "").strip()
         )
 
-    if missing:
+    if missing or engines_missing:
+        logger.warning(
+            "readiness_failed missing_config=%s engines_missing=%s",
+            missing,
+            engines_missing,
+        )
         return JSONResponse(
             status_code=503,
             content={
                 "status": "not_ready",
                 "service": "docuparse-ocr-backend",
                 "missing": missing,
+                "engines_missing": engines_missing,
+                "engines": sorted(ENGINE_REGISTRY),
             },
         )
 
-    return {"status": "ready", "service": "docuparse-ocr-backend"}
+    return {
+        "status": "ready",
+        "service": "docuparse-ocr-backend",
+        "engines": sorted(ENGINE_REGISTRY),
+    }
 
 
 # Root endpoint

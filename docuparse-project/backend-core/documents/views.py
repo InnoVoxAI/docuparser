@@ -1,4 +1,5 @@
 import json
+import logging
 from io import BytesIO
 
 from catalog.models import SchemaConfig
@@ -79,6 +80,8 @@ from .services.process_dashboard import (
     last_status_change_by_document,
 )
 
+logger = logging.getLogger(__name__)
+
 
 @require_GET
 def health_view(request):
@@ -87,7 +90,30 @@ def health_view(request):
 
 @require_GET
 def ready_view(request):
-    return JsonResponse({"status": "ready", "service": "docuparse-backend-core"})
+    """Readiness (AR-72): o core só recebe tráfego com o banco respondendo.
+
+    `SELECT 1` no schema public, com a conexão que o request já usaria. Sem
+    banco, 503 tira o pod do Service (a liveness, `/api/ocr/health`, não olha
+    o banco: queda do Postgres não deve reiniciar o core)."""
+    from django.db import connection
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception as exc:
+        logger.warning("readiness_failed database_error=%s", type(exc).__name__)
+        return JsonResponse(
+            {
+                "status": "not_ready",
+                "service": "docuparse-backend-core",
+                "database": f"{type(exc).__name__}: {str(exc)[:200]}",
+            },
+            status=503,
+        )
+    return JsonResponse(
+        {"status": "ready", "service": "docuparse-backend-core", "database": "ok"}
+    )
 
 
 def _probe_http(url: str) -> dict:

@@ -63,7 +63,14 @@
 é a última execução da etapa. O langextract trata `Connection reset by peer` como falha que ganha
 nova tentativa (503). `metadata.extraction` perde o erro antigo quando começa uma nova tentativa. O
 modal numera as tentativas pela ordem na etapa e mostra o erro superado como "tentativa anterior".
-Entra na próxima versão (0.0.20), junto com o que mais vier. O resto do plano abaixo não muda:
+Entra na próxima versão (0.0.20), junto com o que mais vier.
+
+**AR-72 também feito em `dev`**: `/ready` do core checa o banco, e o do backend-ocr checa os motores
+padrão. Detalhes no `work_in_progress.md`. **`DEPLOYMENT_ENVIRONMENT` no repo k8s:** branch
+`chore/docuparser-deployment-environment` (`2907ef1`, a partir de `origin/main`, sem push) põe
+`hml`/`prod` no `docuparser-config`. Os valores não abrem endpoint sem token (só
+development/dev/local/test abrem). O tracing deixa de marcar `deployment.environment=development`.
+O `envFrom` só lê no start do pod, então vale mergear antes do deploy da 0.0.20, que reinicia tudo. O resto do plano abaixo não muda:
 terminar o smoke de hml (passos 3 e 5), `staging`→`main` e AR-74b.
 
 ## Estado anterior (33ª e 34ª sessões)

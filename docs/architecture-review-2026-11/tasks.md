@@ -650,6 +650,8 @@ comportamento.
   (documentos por estado, idade do mais antigo em processamento, erros por etapa, 429s).
 - **AR-72** `/ready` real: o core checa o banco, e o backend-ocr checa se há pelo menos 1
   motor carregado.
+  **Feito** (35ª sessão, em `dev`): o core faz `SELECT 1`; o backend-ocr exige os motores padrão
+  (`ENGINE_DEFAULTS`) carregados, não só 1, porque cada um atende um tipo de documento.
 - **AR-73** Alertas: fila parada há mais de 15 min, documentos presos, taxa de erro de
   OCR, CrashLoop.
 - **AR-74** NetworkPolicy: só o core acessa o backend-ocr, e só o ingress acessa core e com.

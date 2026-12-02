@@ -72,11 +72,19 @@ Prod segue na 0.0.18.** Próximo passo: checar o hml e fazer o smoke das ARs da 
 **Smoke de hml em 2026-12-02 (34ª sessão), parcial.** Passaram os passos 1, 2, 4 e 10: pods e CronJobs na 0.0.19,
 ArgoCD Synced, sem ERROR de startup, upload `synced:201` sem marcador, duplicado 409 sem job novo,
 replay com `errors=0`. Os 3 replays com Error de 30/11 vieram do deploy (`Unknown command`), já
-esperado. Pendentes: o 3 (o daemon de e-mail ainda não roda em hml), o 5 (falta um escaneado de 16+ páginas)
-e o 6 a 9. O usuário vai passar os testes para a equipe de testers, pelo roteiro em Claude Docs
+esperado. Na sequência passaram também o 7 (escaneado de 1 página com `text_chars_total 0` → `scanned_image` → OpenRouter
+em modo imagem, 10 s), o 8 (`skipped_no_schema` nos dois jobs) e o 9 (faixa azul e botão escondido com o job
+na fila). O 6 não ocorreu: sem 429 nem página perdida. Pendentes: o 3 (o daemon de e-mail ainda não roda em
+hml) e o 5 (falta um escaneado de 16+ páginas). Ajuste pequeno de tela: no modal, toda nova tentativa manual
+aparece como "tentativa 1", porque o número é o `attempts` do job, e cada retry cria um job novo. O usuário vai passar os testes para a equipe de testers, pelo roteiro em Claude Docs
 (https://claude.ai/artifact/AjZ28PWr53fjqaBRPkhBxt). Bug novo, ainda sem AR: o badge "Erro" fica
 preso depois de um retry que deu certo (nota `features/Pendente - badge Erro preso após retry que deu certo`).
 No pod, o `manage.py` roda com `uv run --frozen python manage.py ...`.
+**Checagem de antes do merge do AR-74b, feita em 2026-12-02:** o traefik roda em `kube-system` sem hostNetwork.
+Só os ConfigMaps `docuparser/docuparser-config` e `docuparser-hml/docuparser-config` citam core ou com, e nenhum
+deployment ou CronJob de outro namespace os cita. Para o merge, falta só a ordem combinada: smoke de hml →
+`staging`→`main` → smoke de prod → rebase dos dois branches sobre o `main` e PRs (hml, depois prod). Se o
+daemon de e-mail subir fora do namespace do docuparser, a policy precisa liberar o namespace dele.
 
 ### Roteiro do smoke de hml da 0.0.19 (namespace `docuparser-hml`)
 1. Pods Ready em 0.0.19 sem restart; sync do ArgoCD feito; sem ERROR de startup no com (AR-94)

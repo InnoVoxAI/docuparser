@@ -58,7 +58,7 @@
 
 ## Próxima sessão (estado em 2026-12-02, 36ª sessão)
 
-**AR-50..53 feitos em `dev`, sem commit, sem bump e sem deploy.** O langextract-service foi fundido
+**AR-50..53 feitos em `dev` (`3644b05`), sem deploy.** O langextract-service foi fundido
 no backend-ocr (`POST /api/v1/extract`), e o core chama `{BACKEND_OCR_URL}/api/v1/extract`. A
 variável do modelo agora é `EXTRACTION_MODEL`. Detalhes em "Como ficou" na fase 3 do tasks.md e
 na nota `decisions/AR-50..53 - langextract fundido no backend-ocr`.

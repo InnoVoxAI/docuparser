@@ -595,7 +595,7 @@ comportamento.
   (lista de backends).
 - **AR-53** Atualizar as memórias e notas que citam o langextract.
 
-**Como ficou (36ª sessão, 2026-12-02, em `dev`, sem commit e sem deploy).** Desenho aprovado
+**Como ficou (36ª sessão, 2026-12-02, `3644b05` em `dev`, sem deploy).** Desenho aprovado
 pelo usuário com as 4 recomendações: (1) o core usa `BACKEND_OCR_URL` e `LANGEXTRACT_SERVICE_URL`
 sai; (2) `LANGEXTRACT_MODEL` vira `EXTRACTION_MODEL`, sem fallback; (3) rollout no k8s em dois
 passos; (4) só docs vivos.

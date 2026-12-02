@@ -61,40 +61,12 @@ jobs:
 
   # Os deploys têm `if` explícito: com backend-tests "skipped", o padrão (success())
   # pularia todos, porque o skip de um ancestral se propaga.
-  deploy-core:
+  # Ordem ocr → core → com, em série (sem pushes concorrentes na branch do gitops).
+  # O ocr vem primeiro porque o core depende das rotas dele (o /api/v1/extract entrou
+  # no AR-50): core novo com ocr velho dava 404 permanente na extração.
+  deploy-ocr:
     needs: pre-deploy
     if: ${{ !cancelled() && needs.pre-deploy.result == 'success' }}
-    uses: ./.github/workflows/deploy.yaml
-    with:
-      IMAGE_NAME: docuparser-core
-      IMAGE_VERSION: ${{ needs.pre-deploy.outputs.IMAGE_VERSION }}
-      ENVIRONMENT: docuparser-core
-      BACKEND_DIR: docuparse-project
-      DOCKERFILE_PATH: docuparse-project/backend-core/Dockerfile
-    secrets:
-      ACCOUNT_MODIFY_TOKEN: ${{ secrets.ACCOUNT_MODIFY_TOKEN }}
-      INNOVOX_USERNAME: ${{ secrets.INNOVOX_USERNAME }}
-      INNOVOX_PASSWORD: ${{ secrets.INNOVOX_PASSWORD }}
-
-  # Runs after deploy-core to avoid concurrent pushes to the gitops branch
-  deploy-com:
-    needs: [pre-deploy, deploy-core]
-    if: ${{ !cancelled() && needs.deploy-core.result == 'success' }}
-    uses: ./.github/workflows/deploy.yaml
-    with:
-      IMAGE_NAME: docuparser-com
-      IMAGE_VERSION: ${{ needs.pre-deploy.outputs.IMAGE_VERSION }}
-      ENVIRONMENT: docuparser-com
-      BACKEND_DIR: docuparse-project
-      DOCKERFILE_PATH: docuparse-project/backend-com/Dockerfile
-    secrets:
-      ACCOUNT_MODIFY_TOKEN: ${{ secrets.ACCOUNT_MODIFY_TOKEN }}
-      INNOVOX_USERNAME: ${{ secrets.INNOVOX_USERNAME }}
-      INNOVOX_PASSWORD: ${{ secrets.INNOVOX_PASSWORD }}
-
-  deploy-ocr:
-    needs: [pre-deploy, deploy-com]
-    if: ${{ !cancelled() && needs.deploy-com.result == 'success' }}
     uses: ./.github/workflows/deploy.yaml
     with:
       IMAGE_NAME: docuparser-ocr
@@ -107,16 +79,31 @@ jobs:
       INNOVOX_USERNAME: ${{ secrets.INNOVOX_USERNAME }}
       INNOVOX_PASSWORD: ${{ secrets.INNOVOX_PASSWORD }}
 
-  deploy-langextract:
+  deploy-core:
     needs: [pre-deploy, deploy-ocr]
     if: ${{ !cancelled() && needs.deploy-ocr.result == 'success' }}
     uses: ./.github/workflows/deploy.yaml
     with:
-      IMAGE_NAME: docuparser-langextract
+      IMAGE_NAME: docuparser-core
       IMAGE_VERSION: ${{ needs.pre-deploy.outputs.IMAGE_VERSION }}
-      ENVIRONMENT: docuparser-langextract
+      ENVIRONMENT: docuparser-core
       BACKEND_DIR: docuparse-project
-      DOCKERFILE_PATH: docuparse-project/langextract-service/Dockerfile
+      DOCKERFILE_PATH: docuparse-project/backend-core/Dockerfile
+    secrets:
+      ACCOUNT_MODIFY_TOKEN: ${{ secrets.ACCOUNT_MODIFY_TOKEN }}
+      INNOVOX_USERNAME: ${{ secrets.INNOVOX_USERNAME }}
+      INNOVOX_PASSWORD: ${{ secrets.INNOVOX_PASSWORD }}
+
+  deploy-com:
+    needs: [pre-deploy, deploy-core]
+    if: ${{ !cancelled() && needs.deploy-core.result == 'success' }}
+    uses: ./.github/workflows/deploy.yaml
+    with:
+      IMAGE_NAME: docuparser-com
+      IMAGE_VERSION: ${{ needs.pre-deploy.outputs.IMAGE_VERSION }}
+      ENVIRONMENT: docuparser-com
+      BACKEND_DIR: docuparse-project
+      DOCKERFILE_PATH: docuparse-project/backend-com/Dockerfile
     secrets:
       ACCOUNT_MODIFY_TOKEN: ${{ secrets.ACCOUNT_MODIFY_TOKEN }}
       INNOVOX_USERNAME: ${{ secrets.INNOVOX_USERNAME }}

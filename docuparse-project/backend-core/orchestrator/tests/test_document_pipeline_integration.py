@@ -207,7 +207,7 @@ class DocumentPipelineIntegrationTests(TestCase):
                     200,
                     json_body={"raw_text": "texto", "document_type": "boleto"},
                 ),
-                # langextract-service
+                # extração (backend-ocr /api/v1/extract)
                 _http_response(200, json_body={"fields": {"valor": "10"}}),
             ]
         )

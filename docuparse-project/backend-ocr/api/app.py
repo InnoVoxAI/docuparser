@@ -8,7 +8,7 @@
 #
 # O que há aqui:
 #   - Configuração do FastAPI (app, middlewares, CORS)
-#   - Registro de routers (api/routes/)
+#   - Registro de routers (api/routes/): OCR e extração por LLM
 #   - Configurações globais (logging, exception handlers)
 #
 # Regra: zero lógica de negócio — só setup da aplicação web.
@@ -55,6 +55,7 @@ from api.internal_auth import (  # noqa: E402
     require_internal_token,
 )
 from api.routes.document import router as document_router  # noqa: E402
+from api.routes.extract import router as extract_router  # noqa: E402
 
 # Configurar logging
 logging.basicConfig(
@@ -73,6 +74,9 @@ async def lifespan(app: FastAPI):
     """Gerenciamento do ciclo de vida da aplicação."""
     logger.info("Iniciando DocuParse OCR Backend...")
     log_internal_token_config("backend-ocr")
+    if not os.getenv("EXTRACTION_MODEL", "").strip():
+        # Não entra no /ready: o OCR funciona sem ele, só o /extract falha (500).
+        logger.warning("EXTRACTION_MODEL is not set — /api/v1/extract will fail")
     yield
     logger.info("Finalizando DocuParse OCR Backend...")
 
@@ -104,6 +108,13 @@ app.include_router(
     document_router,
     prefix="/api/v1",
     tags=["documents"],
+    dependencies=[Depends(require_internal_token)],
+)
+# Extração por LLM, que veio do langextract-service (AR-50).
+app.include_router(
+    extract_router,
+    prefix="/api/v1",
+    tags=["extraction"],
     dependencies=[Depends(require_internal_token)],
 )
 
@@ -167,6 +178,7 @@ async def root():
         "endpoints": {
             "POST /api/v1/process": "Processar documento OCR",
             "GET /api/v1/engines": "Listar engines disponíveis",
+            "POST /api/v1/extract": "Extrair campos com LLM (SchemaConfig)",
             "GET /health": "Health check",
             "GET /ready": "Readiness check",
         },

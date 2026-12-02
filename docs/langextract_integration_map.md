@@ -1,5 +1,7 @@
 # LangExtract front-end <-> back-end map
 
+> **Histórico.** Desde o AR-50 (2026-12-02) o langextract-service não existe: a extração é o `POST /api/v1/extract` do backend-ocr (`backend-ocr/api/routes/extract.py`, `domain/llm_extractor.py`), chamado pelo core em `BACKEND_OCR_URL`. Ver `docuparse-project/docs/TECHNICAL.md`, seção "Extração de campos com LLM".
+
 Este documento descreve como a UI de "Configuracoes > Extracao" se relaciona com os servicos atuais e quais integracoes ja existem.
 
 ## Contexto rapido

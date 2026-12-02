@@ -594,6 +594,35 @@ comportamento.
 - **AR-52** Remover o serviço do compose, do k8s e do CI. Atualizar os docs e o CLAUDE.md
   (lista de backends).
 - **AR-53** Atualizar as memórias e notas que citam o langextract.
+
+**Como ficou (36ª sessão, 2026-12-02, em `dev`, sem commit e sem deploy).** Desenho aprovado
+pelo usuário com as 4 recomendações: (1) o core usa `BACKEND_OCR_URL` e `LANGEXTRACT_SERVICE_URL`
+sai; (2) `LANGEXTRACT_MODEL` vira `EXTRACTION_MODEL`, sem fallback; (3) rollout no k8s em dois
+passos; (4) só docs vivos.
+
+- **AR-50:** `git mv` de `llm_extractor.py`, `domain/schemas.py` → `domain/extracted_document.py`,
+  `api/schemas.py` → `api/schemas/extract_schema.py` (o ocr já tem o pacote `api/schemas/`) e
+  dos testes (`tests/test_extract.py`, `tests/test_extract_internal_auth.py`). Rota nova em
+  `backend-ocr/api/routes/extract.py`, montada em `/api/v1` com `require_internal_token`; o
+  `LLMExtractionError` vira 503/500 na própria rota. Logs `llm_extractor.<evento>` (sem o
+  prefixo `langextract.`), `OPENROUTER_APP_NAME` padrão `docuparse-ocr`. Sem `EXTRACTION_MODEL`
+  o ocr loga WARNING no startup (o `/ready` não olha). Teste novo: modelo ausente não cai no
+  `OPENROUTER_MODEL`. O `opentelemetry-instrumentation-httpx` não veio (o extrator usa urllib).
+- **AR-51:** `LangExtractClient.base_url = settings.BACKEND_OCR_URL`, `SERVICE_NAME =
+  "backend-ocr-extract"`. Saíram `LANGEXTRACT_SERVICE_URL` do settings, do log de startup e a
+  chave `langextract_service` do `/api/ocr/diagnostics` (nenhum consumidor). O nome do cliente e a
+  rota manual `…/langextract` ficaram. Teste novo `test_extraction_goes_to_backend_ocr`.
+- **AR-52:** pasta `langextract-service/` apagada; compose (o ocr ganhou `EXTRACTION_MODEL`),
+  `ci.yaml` (`deploy-langextract` saiu e a ordem virou ocr → core → com, pedido do usuário, para o core novo não chamar um ocr sem `/extract`), `backend-ci.yaml` (ruff e matriz), `.pre-commit-config.yaml`,
+  `start_backend.sh`/`stop_backend.sh`, `.env.example`, CLAUDE.md, READMEs e TECHNICAL.md
+  (seção "Extração de campos com LLM"). k8s, sem push, a partir de `origin/main`:
+  `chore/docuparser-extraction-model` (`01d6d77`, passo 1: `EXTRACTION_MODEL` na ConfigMap de hml e
+  prod, langextract continua de pé) e `chore/docuparser-remove-langextract` (`c198ea3`, sobre o
+  passo 1: apaga deployment, service, NetworkPolicy e `LANGEXTRACT_*`). **ArgoCD com `prune:
+  false`:** depois do passo 2, `kubectl delete` à mão (comandos na mensagem do commit).
+- **AR-53:** nota nova `decisions/AR-50..53 - langextract fundido no backend-ocr` e aviso de
+  atualização no topo das notas do AR-64, da extração catálogo-only e do AR-68. Specs e notas
+  históricas ficaram como estavam.
 - **AR-54** Cliente OpenRouter único no backend-ocr: semáforo de concorrência, backoff para
   429/5xx com `Retry-After` e circuit breaker (P8).
 - **AR-55** Métrica de tokens e custo por tenant e por documento (atributo de span e

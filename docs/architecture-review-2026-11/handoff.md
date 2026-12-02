@@ -56,7 +56,36 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-12-02, 35ª sessão)
+## Próxima sessão (estado em 2026-12-02, 36ª sessão)
+
+**AR-50..53 feitos em `dev`, sem commit, sem bump e sem deploy.** O langextract-service foi fundido
+no backend-ocr (`POST /api/v1/extract`), e o core chama `{BACKEND_OCR_URL}/api/v1/extract`. A
+variável do modelo agora é `EXTRACTION_MODEL`. Detalhes em "Como ficou" na fase 3 do tasks.md e
+na nota `decisions/AR-50..53 - langextract fundido no backend-ocr`.
+
+Deploy da próxima versão (0.0.20), nesta ordem:
+1. Repo k8s: mergear `chore/docuparser-extraction-model` (`01d6d77`) **antes** do build. O
+   `envFrom` só é lido no start do pod, e o ocr novo sem `EXTRACTION_MODEL` responde 500 no
+   `/extract`.
+2. Promover `dev` → `staging` → `main`. O CI não builda mais o langextract; o pod dele fica na
+   0.0.19 (o sed só troca a imagem do próprio serviço), sem chamador.
+3. **Ordem do deploy:** o `ci.yaml` agora faz ocr → core → com (antes core → com → ocr), para o
+   core novo não chamar um ocr sem `/api/v1/extract` (404 permanente). Cada job só grava a tag no
+   repo k8s; o ArgoCD sincroniza depois, então a janela ficou pequena, não zero (o build do core
+   leva minutos, e o ocr costuma terminar o rollout antes). O que falhar nela, refaça pelo botão
+   "Tentar extração de novo".
+4. Smoke em hml: upload até VALIDATION_PENDING com campos extraídos; `kubectl logs` do ocr com
+   `llm_extractor.llm_call_success`; nenhum tráfego no pod do langextract.
+5. Depois do smoke: mergear `chore/docuparser-remove-langextract` (`c198ea3`) e, como o ArgoCD
+   roda com `prune: false`, apagar à mão `deploy/docuparser-langextract`,
+   `svc/docuparser-langextract` e `networkpolicy/docuparser-langextract-ingress` em
+   `docuparser-hml` e `docuparser`.
+
+`.env` local (o agente não edita): trocar `LANGEXTRACT_MODEL` por `EXTRACTION_MODEL` e apagar
+`LANGEXTRACT_SERVICE_URL`. O resto do plano da 35ª continua valendo (smoke de hml passos 3 e 5,
+`staging`→`main`, AR-74b).
+
+## Estado anterior (35ª sessão)
 
 **AR-97 feito em `dev`, sem bump e sem deploy** (linha no `work_in_progress.md`). É o bug do badge
 "Erro" que continuava depois de um retry que deu certo. O dashboard agora só conta o ERROR que ainda

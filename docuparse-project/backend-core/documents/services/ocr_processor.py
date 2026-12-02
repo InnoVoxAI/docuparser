@@ -209,7 +209,7 @@ def _record_extraction(document: Document, state: str, **details) -> None:
             extraction.pop(stale_key, None)
     extraction["state"] = state
     extraction["updated_at"] = timezone.now().isoformat()
-    extraction["service_url"] = getattr(settings, "LANGEXTRACT_SERVICE_URL", "")
+    extraction["service_url"] = getattr(settings, "BACKEND_OCR_URL", "")
     for key, value in details.items():
         if value is not None:
             extraction[key] = value

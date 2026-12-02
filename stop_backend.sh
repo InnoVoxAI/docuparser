@@ -8,7 +8,6 @@ declare -A PORTS=(
     [backend-com]=8070
     [backend-core]=8000
     [backend-ocr]=8080
-    [langextract-service]=8091
 )
 
 for name in "${!PORTS[@]}"; do

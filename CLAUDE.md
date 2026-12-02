@@ -9,11 +9,10 @@
 - Ignorar a pasta innovox-kubernetes-deployments pois ela é um repo diferente deste projeto. É o repo utilizado para fazer deploy no cluster k3s. Use apenas quando precisar veerificar o deploy do docuparser, que está na pasta innovox-kubernetes-deployments/apps/docuparser e innovox-kubernetes-deployments/secrets/innovox_services_scrts/docuparser, se necessário pode modificar estas pastas.
 
 ## Projetos
-Existem 4 backends nas seguintes pastas:
+Existem 3 backends nas seguintes pastas:
 backend-com: docuparse-project/backend-com
 backend-core: docuparse-project/backend-core
-backend-ocr: docuparse-project/backend-ocr
-langextract-service: docuparse-project/langextract-service
+backend-ocr: docuparse-project/backend-ocr (OCR e extração de campos com LLM em `/api/v1/extract`; o antigo langextract-service foi fundido nele no AR-50)
 
 estes dependem de código em outras pastas como:
 docuparse-project/contracts

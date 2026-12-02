@@ -49,7 +49,7 @@ jobs:
         working-directory: docuparse-project
         run: >-
           uvx ruff@0.17.6 check
-          backend-core backend-com backend-ocr langextract-service shared contracts
+          backend-core backend-com backend-ocr shared contracts
 
   test-core:
     runs-on: ubuntu-latest
@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [backend-com, backend-ocr, langextract-service]
+        service: [backend-com, backend-ocr]
     defaults:
       run:
         working-directory: docuparse-project/${{ matrix.service }}

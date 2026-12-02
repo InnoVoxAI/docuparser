@@ -11,6 +11,8 @@ tags:
 - k8s
 ---
 
+> **Atualização 2026-12-02 (AR-50):** o langextract foi fundido no backend-ocr. O `internal_auth.py` dele sumiu; o `/api/v1/extract` agora usa o do ocr. A NetworkPolicy `docuparser-langextract-ingress` sai no passo 2 do rollout. Ver [[AR-50..53 - langextract fundido no backend-ocr]].
+
 # AR-64 - token interno no backend-ocr e langextract e NetworkPolicy
 
 27ª sessão da revisão de arquitetura (2026-11-30). Commit `e879a7aea` direto em `dev`. No ar desde a 28ª; ver "Deploy". Antes faltava o

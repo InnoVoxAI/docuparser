@@ -131,9 +131,9 @@ def _probe_http(url: str) -> dict:
 def diagnostics_view(request):
     """Dependency health for the extraction pipeline — makes silent failures visible.
 
-    Reports DB engine + reachability of backend-ocr and langextract-service (the service
-    that actually runs the LLM extraction). If langextract-service is unreachable here,
-    field extraction cannot complete no matter what the UI shows.
+    Reports DB engine + reachability of backend-ocr, which runs both the OCR and the
+    LLM extraction (/api/v1/extract, since AR-50). If it is unreachable here, field
+    extraction cannot complete no matter what the UI shows.
     """
     checks: dict = {}
 
@@ -150,9 +150,6 @@ def diagnostics_view(request):
     except Exception as exc:
         checks["database"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    checks["langextract_service"] = _probe_http(
-        f"{settings.LANGEXTRACT_SERVICE_URL}/health"
-    )
     checks["backend_ocr"] = _probe_http(f"{settings.BACKEND_OCR_URL}/health")
 
     overall_ok = all(check.get("ok") for check in checks.values())

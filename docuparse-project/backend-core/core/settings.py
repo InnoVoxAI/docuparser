@@ -238,10 +238,9 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 X_FRAME_OPTIONS = "SAMEORIGIN"
 
 BACKEND_OCR_URL = os.environ.get("BACKEND_OCR_URL", "http://127.0.0.1:8080")
-LANGEXTRACT_SERVICE_URL = os.environ.get(
-    "LANGEXTRACT_SERVICE_URL", "http://127.0.0.1:8091"
-)
-# Read timeout (s) da chamada ao langextract-service. A chamada ao LLM pode passar de
+# A extração por LLM também mora no backend-ocr (POST /api/v1/extract) desde o
+# AR-50/51, que fundiram o langextract-service nele.
+# Read timeout (s) da chamada de extração (/api/v1/extract). A chamada ao LLM pode passar de
 # 120 s (AR-39); o ReadTimeout é permanente (chamada paga), então o prazo tem de cobrir
 # a chamada mais lenta. Fica abaixo do drain do worker (330 s).
 DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS = int(

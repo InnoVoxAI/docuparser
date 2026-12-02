@@ -36,15 +36,14 @@ def log_startup_config() -> None:
     entre ambientes (ConfigMap/Secret) sem precisar de shell no pod.
 
     Os valores não-secretos saem com ``repr()`` de propósito: é o que revela aspas
-    literais e espaços sobrando vindos de um ConfigMap. ``BACKEND_OCR_URL`` e
-    ``LANGEXTRACT_SERVICE_URL`` não passam por ``strip()`` em settings.py, então
+    literais e espaços sobrando vindos de um ConfigMap. ``BACKEND_OCR_URL`` não
+    passa por ``strip()`` em settings.py, então
     ' http://host ' vira uma URL inválida só descoberta lá no fundo da thread.
     """
     from django.conf import settings
 
     values = {
         "BACKEND_OCR_URL": settings.BACKEND_OCR_URL,
-        "LANGEXTRACT_SERVICE_URL": settings.LANGEXTRACT_SERVICE_URL,
         "DOCUPARSE_STORAGE_BACKEND": settings.DOCUPARSE_STORAGE_BACKEND,
         "S3_ENDPOINT_URL": settings.S3_ENDPOINT_URL,
         "S3_BUCKET": settings.S3_BUCKET,

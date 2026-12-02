@@ -24,7 +24,7 @@ decisões pendentes (D-01..D-07), handoff e work_in_progress. Feita em 2026-11-2
 - S1 de prod: `runserver` e `DEBUG=True` em prod, probes comentadas, CI sem testes de
   backend, `POST /api/ocr/process` sem autenticação, token interno aberto quando ausente,
   entrega com → core de 2 s sem retry.
-- Sobra: o langextract como serviço separado (fundir no backend-ocr, D-02) e o Redis
+- Sobra: o langextract como serviço separado (fundir no backend-ocr, D-02; **feito no código em 2026-12-02**, ver [[AR-50..53 - langextract fundido no backend-ocr]]) e o Redis
   servindo só de barramento sem leitor.
 
 Relacionado: [[Remoção do pipeline por eventos e do Camunda]],

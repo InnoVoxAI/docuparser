@@ -9,6 +9,8 @@ tags:
 - architecture
 ---
 
+> **Atualização 2026-12-02 (AR-50):** o langextract-service não existe mais. `domain/llm_extractor.py` mora em `backend-ocr/domain/` e a rota é `POST /api/v1/extract` do backend-ocr; os eventos de log perderam o prefixo `langextract.`. Ver [[AR-50..53 - langextract fundido no backend-ocr]].
+
 ## Decisão (2026-09-27)
 
 O catálogo global (`SchemaConfig.definition` via `LayoutConfig`) é a **única**

@@ -340,6 +340,13 @@ def _call_openrouter(user_prompt: str) -> str:
         raise LLMExtractionError(
             f"OpenRouter unreachable: {url_err.reason}", transient=True
         ) from url_err
+    except ConnectionError as conn_err:
+        # Conexão caiu no meio (`Connection reset by peer`, `RemoteDisconnected`,
+        # broken pipe): falha de rede, vale nova tentativa (AR-97). Visto em hml
+        # saindo como erro permanente e deixando a extração failed.
+        raise LLMExtractionError(
+            f"OpenRouter connection error: {conn_err!r}", transient=True
+        ) from conn_err
     except TimeoutError as timeout_err:
         # Timeout de leitura: o pedido chegou e pode ter sido cobrado.
         raise LLMExtractionError(

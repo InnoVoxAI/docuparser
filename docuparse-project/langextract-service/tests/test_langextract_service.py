@@ -116,6 +116,7 @@ def test_health_responds_while_extraction_blocks(monkeypatch) -> None:
 
 # --- Falha do LLM não pode virar 200 com campos vazios (prod, 2026-11-28) ---
 
+import http.client  # noqa: E402
 import io  # noqa: E402
 import urllib.error  # noqa: E402
 
@@ -199,6 +200,28 @@ def test_extractor_connection_error_is_transient_and_read_timeout_is_not(
     with pytest.raises(LLMExtractionError) as exc_info:
         extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
     assert exc_info.value.transient is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError(104, "Connection reset by peer"),
+        http.client.RemoteDisconnected("Remote end closed connection"),
+        BrokenPipeError(32, "Broken pipe"),
+    ],
+)
+def test_extractor_dropped_connection_is_transient(monkeypatch, error) -> None:
+    # AR-97: em hml, um `Connection reset by peer` saiu como retryable=false e
+    # a extração ficou failed em vez de ganhar nova tentativa.
+    _openrouter_env(monkeypatch)
+
+    def dropped(req, timeout):
+        raise error
+
+    monkeypatch.setattr(llm_extractor.urllib.request, "urlopen", dropped)
+    with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+    assert exc_info.value.transient is True
 
 
 def test_extractor_missing_api_key_raises(monkeypatch) -> None:

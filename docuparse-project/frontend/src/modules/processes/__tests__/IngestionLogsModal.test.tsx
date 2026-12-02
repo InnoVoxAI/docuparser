@@ -162,6 +162,31 @@ describe('IngestionLogsModal (AR-39)', () => {
         ).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /Tentar extração de novo/ })).toBeInTheDocument()
     })
+
+    it('numera as tentativas pela ordem na etapa e marca o erro superado pelo retry (AR-97)', () => {
+        const data = pipeline('OK')
+        const failed = data.steps[1].executions[0]
+        data.steps[1] = {
+            ...data.steps[1],
+            status: 'OK',
+            executions: [
+                // Cada retry manual cria um job novo: as duas execuções vêm com attempt 1.
+                { ...failed, task_id: 't2', status: 'OK', created_at: '2026-12-02T10:05:00Z' },
+                {
+                    ...failed,
+                    task_id: 't1',
+                    status: 'ERROR',
+                    error_type: 'PermanentServiceError',
+                    error_message: 'Connection reset by peer',
+                    created_at: '2026-12-02T10:00:00Z',
+                },
+            ],
+        }
+        renderModal(data)
+        expect(screen.getByText(/tentativa 2 \(sucesso\)/)).toBeInTheDocument()
+        expect(screen.getByText(/tentativa 1 \(erro, tentativa anterior\)/)).toBeInTheDocument()
+        expect(screen.queryByText(/\(erro\)/)).not.toBeInTheDocument()
+    })
 })
 
 describe('useRetryStepMutation', () => {

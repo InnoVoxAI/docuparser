@@ -6,13 +6,23 @@ import { RetryExtractionButton } from './RetryExtractionButton'
 
 const INGESTION_STEPS = new Set(['ocr', 'extraction'])
 
+/** Execuções da ingestão, mais recentes primeiro. O número da tentativa é a
+ * ordem da execução na etapa: o `attempt` do job recomeça em 1 a cada retry
+ * manual, que cria um job novo (AR-97). Uma execução seguida de outra da mesma
+ * etapa, ou de um job ativo (AR-91), é tentativa anterior. */
 function collectLogs(pipeline: ProcessPipeline): LogRow[] {
     const rows: LogRow[] = []
     for (const step of pipeline.steps) {
         if (!INGESTION_STEPS.has(step.key)) continue
-        for (const execution of step.executions) {
-            rows.push({ ...execution, stepLabel: step.label })
-        }
+        const chronological = [...step.executions].sort((a, b) => a.created_at.localeCompare(b.created_at))
+        chronological.forEach((execution, index) => {
+            rows.push({
+                ...execution,
+                stepLabel: step.label,
+                sequence: index + 1,
+                superseded: index < chronological.length - 1 || Boolean(step.active_job),
+            })
+        })
     }
     return rows.sort((a, b) => b.created_at.localeCompare(a.created_at))
 }
@@ -99,7 +109,7 @@ export function IngestionLogsModal({ pipeline, onClose }: { pipeline: ProcessPip
                 ) : (
                     <ul className="flex-1 space-y-2 overflow-auto">
                         {logs.map((log) => (
-                            <IngestionLogEntry key={log.task_id} log={log} superseded={Boolean(activeStep)} />
+                            <IngestionLogEntry key={log.task_id} log={log} />
                         ))}
                     </ul>
                 )}

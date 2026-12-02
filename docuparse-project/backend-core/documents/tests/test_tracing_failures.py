@@ -17,7 +17,7 @@ from documents.services.ocr_client import OCRClient
 @pytest.fixture
 def unreachable_url() -> str:
     """Bind then immediately close a port so the connection is refused —
-    stands in for backend-ocr/langextract-service being temporarily down
+    stands in for backend-ocr being temporarily down
     (T048/US3 independent test: 'forçar indisponibilidade temporária')."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
@@ -66,8 +66,8 @@ def test_langextract_client_failure_produces_error_span_with_destination_and_err
     unreachable_url, memory_span_exporter, settings
 ) -> None:
     """T048 — mesmo comportamento para documents/services/langextract_client.py
-    quando langextract-service está indisponível."""
-    settings.LANGEXTRACT_SERVICE_URL = unreachable_url
+    quando a extração (backend-ocr /api/v1/extract) está indisponível."""
+    settings.BACKEND_OCR_URL = unreachable_url
 
     with pytest.raises(Exception):
         LangExtractClient().extract_with_schema("texto", {})

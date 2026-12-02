@@ -24,10 +24,11 @@ class JWTTenantMiddleware(TenantMainMiddleware):
     # administration, not a per-tenant operation.
     PUBLIC_PATH_PREFIXES = ("/admin/", "/api/auth/", "/api/admin/tenants/")
 
-    # Exact-path exemptions: liveness probes that must work with no auth at
-    # all (e.g. the Docker healthcheck). Not a prefix — most of /api/ocr/ is
-    # genuinely tenant-scoped and must keep requiring tenant resolution.
-    PUBLIC_EXACT_PATHS = ("/api/ocr/health",)
+    # Exact-path exemptions: liveness/readiness probes that must work with no
+    # auth at all (e.g. the Docker healthcheck, k8s probes). Not a prefix —
+    # most of /api/ocr/ is genuinely tenant-scoped and must keep requiring
+    # tenant resolution.
+    PUBLIC_EXACT_PATHS = ("/api/ocr/health", "/api/ocr/ready")
 
     def process_request(self, request: object) -> None:
         # The base TenantMainMiddleware resolves tenants from the request's

@@ -52,7 +52,8 @@ PENDING_DOCUMENT_STATUSES = [
 # rejeitado não está mais
 # "em andamento", mesmo sem nenhuma falha de execução (por isso "completed"
 # e "fail" não são mutuamente exclusivos: um retry que falhou num doc já
-# aprovado ainda conta pra "fail").
+# aprovado ainda conta pra "fail"; uma falha seguida de retry que deu certo
+# não conta, AR-97).
 COMPLETED_DOCUMENT_STATUSES = [
     Document.Status.APPROVED,
     Document.Status.REJECTED,
@@ -124,9 +125,8 @@ def annotate_ordering_fields(queryset):
         .values("created_at")[:1]
     )
     has_error_for_sort = Exists(
-        TaskExecution.objects.filter(
-            orchestration_run__document_id=OuterRef("pk"),
-            status=TaskExecution.Status.ERROR,
+        unresolved_error_executions().filter(
+            orchestration_run__document_id=OuterRef("pk")
         )
     )
     return queryset.annotate(
@@ -201,9 +201,9 @@ _STEPS_DONE_BY_STATUS: dict[str, set[str]] = {
 
 def business_status_group(status: str, has_error: bool) -> str:
     """Reduz Document.Status (+ presença de falha de execução) a uma das 4
-    chaves de STATUS_GROUP_LABELS. `has_error` vence tudo: qualquer
-    TaskExecution ERROR joga o processo pra "erro" independentemente do
-    status."""
+    chaves de STATUS_GROUP_LABELS. `has_error` vence tudo: uma etapa cuja
+    última execução é ERROR joga o processo pra "erro" independentemente do
+    status (falha já superada por nova tentativa não conta, AR-97)."""
     if has_error:
         return "erro"
     if status == Document.Status.VALIDATION_PENDING:
@@ -241,13 +241,31 @@ def document_ids_matching_status_group(document_ids, groups) -> set:
     }
 
 
+def unresolved_error_executions():
+    """TaskExecutions ERROR que ainda são a última tentativa da sua etapa.
+
+    Uma falha seguida de outra execução da mesma etapa (`task_name`) no mesmo
+    documento já foi superada pela nova tentativa (AR-97): sem esse corte, um
+    retry que deu certo deixava o documento "Erro" para sempre. É a mesma
+    regra do `build_pipeline_detail`, que olha só a execução mais recente de
+    cada etapa."""
+    newer_same_step = TaskExecution.objects.filter(
+        orchestration_run__document_id=OuterRef("orchestration_run__document_id"),
+        task_name=OuterRef("task_name"),
+        created_at__gt=OuterRef("created_at"),
+    )
+    return TaskExecution.objects.filter(status=TaskExecution.Status.ERROR).exclude(
+        Exists(newer_same_step)
+    )
+
+
 def document_ids_with_error(document_ids) -> set:
-    """IDs (dentre `document_ids`) com pelo menos uma TaskExecution ERROR."""
+    """IDs (dentre `document_ids`) cuja última execução de alguma etapa é
+    ERROR (ver `unresolved_error_executions`)."""
     return set(
-        TaskExecution.objects.filter(
-            orchestration_run__document_id__in=document_ids,
-            status=TaskExecution.Status.ERROR,
-        ).values_list("orchestration_run__document_id", flat=True)
+        unresolved_error_executions()
+        .filter(orchestration_run__document_id__in=document_ids)
+        .values_list("orchestration_run__document_id", flat=True)
     )
 
 
@@ -509,9 +527,9 @@ def build_process_stats() -> dict[str, Any]:
 
     error_doc_ids = {
         doc_id
-        for doc_id in TaskExecution.objects.filter(
-            status=TaskExecution.Status.ERROR
-        ).values_list("orchestration_run__document_id", flat=True)
+        for doc_id in unresolved_error_executions().values_list(
+            "orchestration_run__document_id", flat=True
+        )
         if doc_id is not None
     }
 

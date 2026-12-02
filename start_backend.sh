@@ -18,7 +18,7 @@ mkdir -p "$RUN_DIR"
 rm -f "$RUN_DIR"/*.pid
 
 # 5. Roda a migração da base de dados ANTES de subir qualquer serviço.
-# backend-com, backend-ocr e langextract-service não têm banco próprio:
+# backend-com e backend-ocr não têm banco próprio:
 # todos dependem do schema gerenciado pelo backend-core (Django). Por
 # isso a migração roda de forma síncrona e bloqueante aqui, para que
 # nenhum serviço suba antes do schema estar pronto.
@@ -43,8 +43,3 @@ echo $! > "$RUN_DIR/backend-core.pid"
 cd /docuparser/docuparse-project/backend-ocr
 setsid uv run uvicorn api.app:app --host 0.0.0.0 --port 8080 &
 echo $! > "$RUN_DIR/backend-ocr.pid"
-
-# 9. Executa o langextract-service
-cd /docuparser/docuparse-project/langextract-service
-setsid uv run uvicorn api.app:app --host 0.0.0.0 --port 8091 &
-echo $! > "$RUN_DIR/langextract-service.pid"

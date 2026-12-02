@@ -1,8 +1,10 @@
+"""POST /api/v1/extract: extração por LLM, que veio do langextract-service (AR-50)."""
+
 from __future__ import annotations
 
-from api import app as app_module
 from api.app import app
-from domain.schemas import ExtractedDocument
+from api.routes import extract as app_module
+from domain.extracted_document import ExtractedDocument
 from fastapi.testclient import TestClient
 
 BOLETO_TEXT = (
@@ -24,19 +26,6 @@ def _fake_llm(raw_text, schema_definition, **kwargs) -> ExtractedDocument:
         confidence=0.9,
         requires_human_validation=False,
     )
-
-
-def test_health_and_ready() -> None:
-    client = TestClient(app)
-
-    assert client.get("/health").json() == {
-        "status": "healthy",
-        "service": "docuparse-langextract-service",
-    }
-    assert client.get("/ready").json() == {
-        "status": "ready",
-        "service": "docuparse-langextract-service",
-    }
 
 
 def test_extract_endpoint_uses_schema_definition(monkeypatch) -> None:
@@ -116,6 +105,7 @@ def test_health_responds_while_extraction_blocks(monkeypatch) -> None:
 
 # --- Falha do LLM não pode virar 200 com campos vazios (prod, 2026-11-28) ---
 
+import http.client  # noqa: E402
 import io  # noqa: E402
 import urllib.error  # noqa: E402
 
@@ -151,7 +141,7 @@ def test_extract_endpoint_returns_error_when_llm_fails(
 
 def _openrouter_env(monkeypatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setenv("LANGEXTRACT_MODEL", "qwen/qwen-2.5-7b-instruct")
+    monkeypatch.setenv("EXTRACTION_MODEL", "qwen/qwen-2.5-7b-instruct")
 
 
 def _raise_http(code: int):
@@ -201,11 +191,49 @@ def test_extractor_connection_error_is_transient_and_read_timeout_is_not(
     assert exc_info.value.transient is False
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError(104, "Connection reset by peer"),
+        http.client.RemoteDisconnected("Remote end closed connection"),
+        BrokenPipeError(32, "Broken pipe"),
+    ],
+)
+def test_extractor_dropped_connection_is_transient(monkeypatch, error) -> None:
+    # AR-97: em hml, um `Connection reset by peer` saiu como retryable=false e
+    # a extração ficou failed em vez de ganhar nova tentativa.
+    _openrouter_env(monkeypatch)
+
+    def dropped(req, timeout):
+        raise error
+
+    monkeypatch.setattr(llm_extractor.urllib.request, "urlopen", dropped)
+    with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+    assert exc_info.value.transient is True
+
+
 def test_extractor_missing_api_key_raises(monkeypatch) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setenv("LANGEXTRACT_MODEL", "some/model")
+    monkeypatch.setenv("EXTRACTION_MODEL", "some/model")
 
     with pytest.raises(LLMExtractionError) as exc_info:
+        extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
+    assert exc_info.value.transient is False
+
+
+def test_extractor_missing_model_raises_without_falling_back(monkeypatch) -> None:
+    # O OPENROUTER_MODEL é o modelo de visão do OCR: não serve de fallback (AR-50).
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("OPENROUTER_MODEL", "vision/model")
+    monkeypatch.delenv("EXTRACTION_MODEL", raising=False)
+    monkeypatch.setattr(
+        llm_extractor.urllib.request,
+        "urlopen",
+        lambda *a, **k: pytest.fail("não deveria chamar o OpenRouter"),
+    )
+
+    with pytest.raises(LLMExtractionError, match="EXTRACTION_MODEL") as exc_info:
         extract_with_llm(BOLETO_TEXT, BOLETO_SCHEMA)
     assert exc_info.value.transient is False
 

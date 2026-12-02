@@ -16,6 +16,16 @@ def _timeout_used() -> int:
     return request_json.call_args.kwargs["timeout"]
 
 
+def test_extraction_goes_to_backend_ocr(settings) -> None:
+    # AR-51: o langextract-service foi fundido no backend-ocr (D-02).
+    settings.BACKEND_OCR_URL = "http://ocr:8080"
+    with mock.patch.object(
+        langextract_client, "request_json", return_value={"fields": {}}
+    ) as request_json:
+        LangExtractClient().extract_with_schema("texto", {"schema_id": "x"})
+    assert request_json.call_args.args[2] == "http://ocr:8080/api/v1/extract"
+
+
 def test_extraction_timeout_defaults_to_300_seconds() -> None:
     # Antes eram 120 s fixos: a chamada ao LLM passava disso e o ReadTimeout
     # (permanente) derrubava o job na primeira tentativa.

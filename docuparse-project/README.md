@@ -9,15 +9,14 @@ O projeto é dividido em microserviços:
 1. **frontend**: React + Vite (porta 5173)
 2. **backend-com**: FastAPI de captura manual/email/WhatsApp (porta 8070)
 3. **backend-core**: Django + DRF para orquestração, validação e configuração (porta 8000)
-4. **backend-ocr**: FastAPI de OCR (porta 8080)
-5. **langextract-service**: extração estruturada (porta 8091)
-6. **postgres**, **redis** e **minio** como infraestrutura local
-7. **otel-collector** e **jaeger**: coleta e visualização de rastreamento distribuído (ver [docs/TECHNICAL.md](docs/TECHNICAL.md#observabilidade-e-rastreamento-distribuído))
+4. **backend-ocr**: FastAPI de OCR e de extração de campos com LLM (`/api/v1/extract`), porta 8080. Absorveu o antigo `langextract-service` no AR-50
+5. **postgres**, **redis** e **minio** como infraestrutura local
+6. **otel-collector** e **jaeger**: coleta e visualização de rastreamento distribuído (ver [docs/TECHNICAL.md](docs/TECHNICAL.md#observabilidade-e-rastreamento-distribuído))
 
 ## Como Rodar com Docker Compose
 
 1.  Certifique-se de ter o Docker e Docker Compose instalados.
-2.  Configure `OPENROUTER_API_KEY` e `OPENROUTER_MODEL` em `.env`.
+2.  Configure `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` (visão, OCR) e `EXTRACTION_MODEL` (texto, extração) em `.env`.
     Mantenha `COMPOSE_PROJECT_NAME=docuparse-project` para o Compose reutilizar sempre os mesmos volumes nomeados.
 3.  A partir desta pasta (`docuparse-project`), valide a configuração:
 
@@ -38,7 +37,6 @@ Frontend:       http://127.0.0.1:5173
 Backend Core:   http://127.0.0.1:8000/api/ocr/health
 Backend COM:    http://127.0.0.1:8070/health
 Backend OCR:    http://127.0.0.1:8080/health
-LangExtract:    http://127.0.0.1:8091/health
 MinIO Console:  http://127.0.0.1:9001
 Jaeger UI:      http://127.0.0.1:16686
 ```
@@ -87,7 +85,7 @@ Copie esse diretorio para armazenamento externo ao servidor, por exemplo outro d
 - `backend-com` e `backend-core` compartilham o volume `docuparse-storage`; isso permite que o core leia arquivos recebidos por email, WhatsApp ou upload manual.
 - `backend-com` publica `document.received` e sincroniza o evento com `backend-core` por `BACKEND_CORE_DOCUMENT_RECEIVED_URL`.
 - O Redis interno usa `redis:6379` entre containers e expõe `6380` no host para evitar conflito com um Redis local já rodando em `6379`.
-- O processamento roda dentro do `backend-core`: ao receber um documento (`DOCUPARSE_AUTO_PROCESS_OCR=true`), ele chama o `backend-ocr` e o `langextract-service` por HTTP num pool de threads, com o orquestrador leve (`docuparse_orchestrator`) registrando cada etapa. O pipeline antigo por Redis Streams (workers de OCR, layout e extração e o `consume_events`) e o Camunda foram removidos. O `backend-com` ainda publica `document.received` e o core publica os eventos de ERP, mas nenhum serviço consome esses streams.
+- O processamento roda dentro do `backend-core`: ao receber um documento (`DOCUPARSE_AUTO_PROCESS_OCR=true`), ele chama o `backend-ocr` (OCR e depois `/api/v1/extract`) por HTTP num pool de threads, com o orquestrador leve (`docuparse_orchestrator`) registrando cada etapa. O pipeline antigo por Redis Streams (workers de OCR, layout e extração e o `consume_events`) e o Camunda foram removidos. O `backend-com` ainda publica `document.received` e o core publica os eventos de ERP, mas nenhum serviço consome esses streams.
 - Documentos que ficam parados no processamento são marcados como falhos pelo comando `sweep_stuck_documents` (ver [docs/TECHNICAL.md](docs/TECHNICAL.md)).
 - A aba `Configuracoes > OCR` persiste os campos operacionais nao sensiveis no backend-core:
   - engine por classificacao (`digital_pdf`, `scanned_image`, `handwritten_complex`);

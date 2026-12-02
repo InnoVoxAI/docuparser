@@ -5,14 +5,14 @@ from django.db import connection
 
 from documents.services.service_errors import internal_service_headers, request_json
 
-SERVICE_NAME = "langextract-service"
+# A extração roda no backend-ocr desde o AR-50 (D-02), que absorveu o
+# langextract-service; o nome do cliente ficou.
+SERVICE_NAME = "backend-ocr-extract"
 
 
 class LangExtractClient:
     def __init__(self):
-        self.base_url = getattr(
-            settings, "LANGEXTRACT_SERVICE_URL", "http://langextract-service:8091"
-        )
+        self.base_url = settings.BACKEND_OCR_URL
 
     def extract_with_schema(
         self,
@@ -22,9 +22,9 @@ class LangExtractClient:
         document_type: str = "unknown",
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Call the langextract-service LLM extraction endpoint synchronously.
+        """Call the backend-ocr LLM extraction endpoint (/api/v1/extract) synchronously.
 
-        `metadata` vai para os logs do langextract (AR-68): use
+        `metadata` vai para os logs da extração (AR-68): use
         `extraction_metadata(document)` para mandar tenant e documento.
 
         Raises TransientServiceError / PermanentServiceError (ver service_errors).

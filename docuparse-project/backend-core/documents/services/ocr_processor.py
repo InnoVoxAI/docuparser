@@ -188,6 +188,11 @@ def _ocr_task_body(
     }
 
 
+# Chaves que só descrevem uma falha: `error`/`error_type` (daqui e do sweeper)
+# e `job_id`/`attempts` (falha definitiva do job, `record_extraction_failure`).
+_EXTRACTION_FAILURE_KEYS = ("error", "error_type", "job_id", "attempts")
+
+
 def _record_extraction(document: Document, state: str, **details) -> None:
     """Persist the extraction lifecycle into document.metadata['extraction'].
 
@@ -196,9 +201,15 @@ def _record_extraction(document: Document, state: str, **details) -> None:
     """
     meta = dict(document.metadata or {})
     extraction = dict(meta.get("extraction") or {})
+    if state != "failed":
+        # Nova tentativa (ou fim sem falha): o erro da tentativa anterior não
+        # vale mais. Sem isso, `error` e o `job_id` do job que falhou ficavam
+        # no metadata depois de um retry que deu certo (AR-97).
+        for stale_key in _EXTRACTION_FAILURE_KEYS:
+            extraction.pop(stale_key, None)
     extraction["state"] = state
     extraction["updated_at"] = timezone.now().isoformat()
-    extraction["service_url"] = getattr(settings, "LANGEXTRACT_SERVICE_URL", "")
+    extraction["service_url"] = getattr(settings, "BACKEND_OCR_URL", "")
     for key, value in details.items():
         if value is not None:
             extraction[key] = value

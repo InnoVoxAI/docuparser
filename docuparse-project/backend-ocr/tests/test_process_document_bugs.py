@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import api.app as app_module
 import pytest
 from api.app import app
 from api.routes import document as document_route
@@ -252,6 +253,33 @@ def test_readiness_fails_without_openrouter_config(monkeypatch) -> None:
 
     assert response.status_code == 503
     assert response.json()["missing"] == ["OPENROUTER_API_KEY", "OPENROUTER_MODEL"]
+
+
+def test_readiness_fails_when_a_default_engine_did_not_load(monkeypatch) -> None:
+    # AR-72: motor padrão que falhou no import deixa o pod fora do Service.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setenv("OPENROUTER_MODEL", "m")
+    registry = {"openrouter": object(), "tesseract": object()}
+    monkeypatch.setattr(app_module, "ENGINE_REGISTRY", registry)
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 503
+    body = response.json()
+    assert body["engines_missing"] == ["docling"]
+    assert body["missing"] == []
+
+
+def test_readiness_ok_lists_loaded_engines(monkeypatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setenv("OPENROUTER_MODEL", "m")
+    registry = {"docling": object(), "openrouter": object()}
+    monkeypatch.setattr(app_module, "ENGINE_REGISTRY", registry)
+
+    response = TestClient(app).get("/ready")
+
+    assert response.status_code == 200
+    assert response.json()["engines"] == ["docling", "openrouter"]
 
 
 def test_engines_include_runtime_status() -> None:

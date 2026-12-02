@@ -1,4 +1,4 @@
-"""Erros tipados das chamadas HTTP do core para backend-ocr e langextract-service.
+"""Erros tipados das chamadas HTTP do core para o backend-ocr (OCR e extração).
 
 Os clientes (`ocr_client.py`, `langextract_client.py`) classificam a falha aqui, e
 o `@task` do orquestrador só repete o que for `TransientServiceError` (via

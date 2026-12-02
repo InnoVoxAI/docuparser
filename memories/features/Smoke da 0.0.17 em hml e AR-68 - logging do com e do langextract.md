@@ -10,6 +10,8 @@ tags:
 - langextract
 ---
 
+> **Atualização 2026-12-02 (AR-50):** o extrator foi para o backend-ocr, que loga com `logging.basicConfig` em INFO (não lê `DOCUPARSE_LOG_LEVEL`). Os eventos agora são `llm_extractor.<evento>`. Ver [[AR-50..53 - langextract fundido no backend-ocr]].
+
 # Smoke da 0.0.17 em hml e AR-68 - logging do com e do langextract
 
 24ª sessão (2026-11-30). A 0.0.17 foi promovida pelo usuário para hml e prod (`main` = `18ce17b0e`).

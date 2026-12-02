@@ -1,12 +1,14 @@
-"""AR-64: token interno no /api/v1/extract do langextract."""
+"""AR-64: token interno no /api/v1/extract (no backend-ocr desde o AR-50).
+
+As probes abertas estão em test_internal_auth.py."""
 
 from __future__ import annotations
 
 import pytest
-from api import app as app_module
 from api.app import app
+from api.routes import extract as app_module
 from fastapi.testclient import TestClient
-from test_langextract_service import BOLETO_SCHEMA, BOLETO_TEXT, _fake_llm
+from test_extract import BOLETO_SCHEMA, BOLETO_TEXT, _fake_llm
 
 TOKEN = "lx-test-token"
 PAYLOAD = {"raw_text": BOLETO_TEXT, "schema_definition": BOLETO_SCHEMA}
@@ -51,8 +53,3 @@ def test_extract_missing_token_outside_dev_is_503(monkeypatch):
     monkeypatch.setenv("DOCUPARSE_INTERNAL_SERVICE_TOKEN", "")
     monkeypatch.delenv("DEPLOYMENT_ENVIRONMENT", raising=False)
     assert client.post("/api/v1/extract", json=PAYLOAD).status_code == 503
-
-
-@pytest.mark.parametrize("path", ["/health", "/ready"])
-def test_probes_stay_open(token_configured, path):
-    assert client.get(path).status_code == 200

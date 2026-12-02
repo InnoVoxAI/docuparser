@@ -3,6 +3,10 @@ import type { StepExecution } from '../types'
 
 export interface LogRow extends StepExecution {
     stepLabel: string
+    /** Ordem da execução na etapa (1 = a primeira), não o `attempt` do job. */
+    sequence: number
+    /** Já há uma execução mais nova da mesma etapa, ou um job na fila/rodando. */
+    superseded: boolean
 }
 
 function formatDateTime(value: string): string {
@@ -41,9 +45,10 @@ const TONE_STYLES: Record<Tone, string> = {
     previous: 'border-zinc-200 bg-zinc-50',
 }
 
-/** Uma tentativa no histórico da ingestão. `superseded` = já há uma nova
- * tentativa na fila ou rodando (AR-91): o erro fica em cinza, como anterior. */
-export function IngestionLogEntry({ log, superseded }: { log: LogRow; superseded: boolean }) {
+/** Uma tentativa no histórico da ingestão. `log.superseded` = já há uma nova
+ * tentativa (AR-91/AR-97): o erro fica em cinza, como anterior. */
+export function IngestionLogEntry({ log }: { log: LogRow }) {
+    const { superseded } = log
     const skippedReason = log.status === 'OK' ? describeSkippedOutcome(log.payload ?? {}) : null
     let tone: Tone = 'ok'
     if (log.status === 'ERROR') tone = superseded ? 'previous' : 'error'
@@ -57,7 +62,7 @@ export function IngestionLogEntry({ log, superseded }: { log: LogRow; superseded
         <li className={`rounded-md border p-3 text-sm ${TONE_STYLES[tone]}`}>
             <div className="flex items-center justify-between font-medium text-zinc-800">
                 <span>
-                    {log.stepLabel} — tentativa {log.attempt} ({result})
+                    {log.stepLabel} — tentativa {log.sequence} ({result})
                 </span>
                 <span className="text-xs font-normal text-zinc-500">{formatDateTime(log.created_at)}</span>
             </div>

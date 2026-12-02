@@ -1,5 +1,9 @@
 """LLM-based field extractor that uses a SchemaConfig definition to guide extraction.
 
+Served by backend-ocr as POST /api/v1/extract (api/routes/extract.py). It lived in
+the langextract-service until AR-50 (D-02), which folded that service into
+backend-ocr.
+
 The SchemaConfig.definition produced by the frontend Settings tab has this shape:
     {
         "schema_id": "nota_fiscal",
@@ -12,12 +16,7 @@ The SchemaConfig.definition produced by the frontend Settings tab has this shape
         "examples": [{"field": "...", "expected": "...", "source": "..."}]
     }
 
-The LLM is called via the OpenRouter chat-completions API using the same env vars
-already present in backend-ocr:
-    OPENROUTER_API_KEY
-    OPENROUTER_MODEL
-    OPENROUTER_BASE_URL   (optional, defaults to https://openrouter.ai/api/v1)
-    OPENROUTER_TIMEOUT    (optional, default 60 s)
+The LLM is called via the OpenRouter chat-completions API.
 
 When the LLM call fails, `LLMExtractionError` is raised (the route turns it into
 HTTP 503 when it is worth retrying, HTTP 500 otherwise). Fields the LLM did answer
@@ -25,10 +24,12 @@ but left as null are filled with EXTRACTION_NOT_FOUND so the human-validation st
 sees all fields with a clear placeholder.
 
 Environment variables:
-    OPENROUTER_API_KEY   — required for LLM extraction
-    OPENROUTER_MODEL     — required for LLM extraction
+    OPENROUTER_API_KEY   — required (shared with the OCR engine)
+    EXTRACTION_MODEL     — required; text model for extraction. It does NOT fall
+                           back to OPENROUTER_MODEL, the vision model of the OCR.
     OPENROUTER_BASE_URL  — OpenRouter base URL (optional)
-    OPENROUTER_TIMEOUT   — request timeout in seconds (optional)
+    OPENROUTER_TIMEOUT   — read timeout in seconds (optional, default 60)
+    OPENROUTER_SITE_URL / OPENROUTER_APP_NAME — attribution headers (optional)
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from domain.schemas import ExtractedDocument
+from domain.extracted_document import ExtractedDocument
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ def extract_with_llm(
     """Extract fields from raw_text using an LLM guided by schema_definition.
 
     Raises LLMExtractionError when the LLM cannot be called (missing
-    OPENROUTER_API_KEY / LANGEXTRACT_MODEL, HTTP error, empty answer) or its
+    OPENROUTER_API_KEY / EXTRACTION_MODEL, HTTP error, empty answer) or its
     answer cannot be parsed.
     """
     schema_id = schema_definition.get("schema_id") or "generic"
@@ -95,8 +96,7 @@ def extract_with_llm(
 
     if not field_names:
         logger.warning(
-            "langextract.llm_extractor.no_fields_defined | schema_id=%s tenant=%s "
-            "document_id=%s",
+            "llm_extractor.no_fields_defined | schema_id=%s tenant=%s document_id=%s",
             schema_id,
             tenant_id,
             document_id,
@@ -117,7 +117,7 @@ def extract_with_llm(
         raw_response = _call_openrouter(prompt)
         extracted_fields = _parse_llm_response(raw_response, field_names)
         logger.info(
-            "langextract.llm_extractor.llm_call_success | schema_id=%s tenant=%s "
+            "llm_extractor.llm_call_success | schema_id=%s tenant=%s "
             "document_id=%s fields_returned=%d",
             schema_id,
             tenant_id,
@@ -127,7 +127,7 @@ def extract_with_llm(
     except Exception as exc:
         transient = isinstance(exc, LLMExtractionError) and exc.transient
         logger.error(
-            "langextract.llm_extractor.llm_call_failed | schema_id=%s tenant=%s "
+            "llm_extractor.llm_call_failed | schema_id=%s tenant=%s "
             "document_id=%s transient=%s error=%s",
             schema_id,
             tenant_id,
@@ -148,8 +148,7 @@ def extract_with_llm(
 
     # Valores extraídos são dados do documento: só em DEBUG (AR-68 ligou o INFO).
     logger.debug(
-        "langextract.llm_extractor.fields_produced | schema_id=%s tenant=%s "
-        "document_id=%s | %s",
+        "llm_extractor.fields_produced | schema_id=%s tenant=%s document_id=%s | %s",
         schema_id,
         tenant_id,
         document_id,
@@ -260,14 +259,10 @@ Retorne APENAS um objeto JSON válido com o seguinte formato, sem qualquer texto
 def _call_openrouter(user_prompt: str) -> str:
     """Call the OpenRouter chat-completions API and return the assistant message."""
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    # LANGEXTRACT_MODEL is the dedicated env var for text extraction.
-    # We deliberately do NOT fall back to OPENROUTER_MODEL because that variable is
-    # shared with backend-ocr and may point to a vision-only model (e.g.
-    # baidu/qianfan-ocr-fast:free) that rejects text chat-completion requests.
-    # The hardcoded default ensures a capable text model is always available even
-    # when the container hasn't picked up the env var yet.
-
-    model = os.getenv("LANGEXTRACT_MODEL")
+    # EXTRACTION_MODEL is the dedicated env var for text extraction. We deliberately
+    # do NOT fall back to OPENROUTER_MODEL: that is the OCR's vision model and may
+    # reject text chat-completion requests.
+    model = os.getenv("EXTRACTION_MODEL", "").strip()
     base_url = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
     timeout = int(os.getenv("OPENROUTER_TIMEOUT", "60"))
 
@@ -277,7 +272,7 @@ def _call_openrouter(user_prompt: str) -> str:
         )
     if not model:
         raise LLMExtractionError(
-            "LANGEXTRACT_MODEL is not set — LLM extraction is disabled"
+            "EXTRACTION_MODEL is not set — LLM extraction is disabled"
         )
 
     payload = {
@@ -302,7 +297,7 @@ def _call_openrouter(user_prompt: str) -> str:
         "Content-Type": "application/json",
     }
     site_url = os.getenv("OPENROUTER_SITE_URL", "").strip()
-    app_name = os.getenv("OPENROUTER_APP_NAME", "docuparse-langextract").strip()
+    app_name = os.getenv("OPENROUTER_APP_NAME", "docuparse-ocr").strip()
     if site_url:
         headers["HTTP-Referer"] = site_url
     if app_name:
@@ -312,9 +307,7 @@ def _call_openrouter(user_prompt: str) -> str:
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
 
-    logger.info(
-        "langextract.llm_extractor.openrouter_call | model=%s url=%s", model, url
-    )
+    logger.info("llm_extractor.openrouter_call | model=%s url=%s", model, url)
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -326,7 +319,7 @@ def _call_openrouter(user_prompt: str) -> str:
         except Exception:
             pass
         logger.error(
-            "langextract.llm_extractor.openrouter_http_error | model=%s status=%s body=%s",
+            "llm_extractor.openrouter_http_error | model=%s status=%s body=%s",
             model,
             http_err.code,
             error_body[:500],
@@ -340,6 +333,13 @@ def _call_openrouter(user_prompt: str) -> str:
         raise LLMExtractionError(
             f"OpenRouter unreachable: {url_err.reason}", transient=True
         ) from url_err
+    except ConnectionError as conn_err:
+        # Conexão caiu no meio (`Connection reset by peer`, `RemoteDisconnected`,
+        # broken pipe): falha de rede, vale nova tentativa (AR-97). Visto em hml
+        # saindo como erro permanente e deixando a extração failed.
+        raise LLMExtractionError(
+            f"OpenRouter connection error: {conn_err!r}", transient=True
+        ) from conn_err
     except TimeoutError as timeout_err:
         # Timeout de leitura: o pedido chegou e pode ter sido cobrado.
         raise LLMExtractionError(
@@ -354,7 +354,7 @@ def _call_openrouter(user_prompt: str) -> str:
     if not content:
         raise LLMExtractionError("OpenRouter returned empty content")
 
-    logger.debug("langextract.llm_extractor.raw_response | %.500s", content)
+    logger.debug("llm_extractor.raw_response | %.500s", content)
     return content
 
 
@@ -394,13 +394,11 @@ def _parse_llm_response(raw_response: str, field_names: list[str]) -> dict[str, 
         result = {
             name: _normalize_field_entry(parsed.get(name)) for name in field_names
         }
-        logger.info(
-            "langextract.llm_extractor.parsed_fields | fields=%s", list(result.keys())
-        )
+        logger.info("llm_extractor.parsed_fields | fields=%s", list(result.keys()))
         return result
     except (json.JSONDecodeError, ValueError) as exc:
         logger.warning(
-            "langextract.llm_extractor.json_parse_failed | error=%s raw=%.300s",
+            "llm_extractor.json_parse_failed | error=%s raw=%.300s",
             exc,
             raw_response,
         )
@@ -410,15 +408,13 @@ def _parse_llm_response(raw_response: str, field_names: list[str]) -> dict[str, 
     found = sum(1 for v in result.values() if v is not None)
     if found > 0:
         logger.info(
-            "langextract.llm_extractor.partial_recovery_success | fields_recovered=%d/%d",
+            "llm_extractor.partial_recovery_success | fields_recovered=%d/%d",
             found,
             len(field_names),
         )
         return result
 
-    logger.warning(
-        "langextract.llm_extractor.recovery_failed | returning all fields as None"
-    )
+    logger.warning("llm_extractor.recovery_failed | returning all fields as None")
     return {name: None for name in field_names}
 
 

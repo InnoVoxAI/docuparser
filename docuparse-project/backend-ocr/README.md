@@ -104,7 +104,9 @@ Environment variables (set in `.env` or your environment):
 |----------|---------|-------------|
 | `OLLAMA_HOST` | `http://host.docker.internal:11434/v1` | URL of local Ollama instance |
 | `OLLAMA_MODEL` | `deepseek-r1` | Model to use for LLM-powered OCR |
-| `OPENROUTER_API_KEY` | - | API key for OpenRouter (optional) |
+| `OPENROUTER_API_KEY` | - | API key for OpenRouter (OCR engine and LLM extraction) |
+| `EXTRACTION_MODEL` | - | Text model for `/api/v1/extract` (required for extraction; no fallback to `OPENROUTER_MODEL`) |
+| `OPENROUTER_TIMEOUT` | `60` | Read timeout (s) of the extraction call to OpenRouter |
 
 ## Running Locally
 
@@ -162,6 +164,7 @@ docker-compose up --build backend-ocr
 |--------|----------|-------------|
 | `POST` | `/api/v1/process` | Process document with OCR |
 | `GET` | `/api/v1/engines` | List available OCR engines |
+| `POST` | `/api/v1/extract` | Extract fields with an LLM from text + SchemaConfig (was the langextract-service until AR-50) |
 | `GET` | `/health` | Health check |
 | `GET` | `/` | API information |
 

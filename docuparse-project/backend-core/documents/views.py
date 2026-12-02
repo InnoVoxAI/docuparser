@@ -1,4 +1,5 @@
 import json
+import logging
 from io import BytesIO
 
 from catalog.models import SchemaConfig
@@ -79,6 +80,8 @@ from .services.process_dashboard import (
     last_status_change_by_document,
 )
 
+logger = logging.getLogger(__name__)
+
 
 @require_GET
 def health_view(request):
@@ -87,7 +90,30 @@ def health_view(request):
 
 @require_GET
 def ready_view(request):
-    return JsonResponse({"status": "ready", "service": "docuparse-backend-core"})
+    """Readiness (AR-72): o core só recebe tráfego com o banco respondendo.
+
+    `SELECT 1` no schema public, com a conexão que o request já usaria. Sem
+    banco, 503 tira o pod do Service (a liveness, `/api/ocr/health`, não olha
+    o banco: queda do Postgres não deve reiniciar o core)."""
+    from django.db import connection
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
+    except Exception as exc:
+        logger.warning("readiness_failed database_error=%s", type(exc).__name__)
+        return JsonResponse(
+            {
+                "status": "not_ready",
+                "service": "docuparse-backend-core",
+                "database": f"{type(exc).__name__}: {str(exc)[:200]}",
+            },
+            status=503,
+        )
+    return JsonResponse(
+        {"status": "ready", "service": "docuparse-backend-core", "database": "ok"}
+    )
 
 
 def _probe_http(url: str) -> dict:
@@ -105,9 +131,9 @@ def _probe_http(url: str) -> dict:
 def diagnostics_view(request):
     """Dependency health for the extraction pipeline — makes silent failures visible.
 
-    Reports DB engine + reachability of backend-ocr and langextract-service (the service
-    that actually runs the LLM extraction). If langextract-service is unreachable here,
-    field extraction cannot complete no matter what the UI shows.
+    Reports DB engine + reachability of backend-ocr, which runs both the OCR and the
+    LLM extraction (/api/v1/extract, since AR-50). If it is unreachable here, field
+    extraction cannot complete no matter what the UI shows.
     """
     checks: dict = {}
 
@@ -124,9 +150,6 @@ def diagnostics_view(request):
     except Exception as exc:
         checks["database"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    checks["langextract_service"] = _probe_http(
-        f"{settings.LANGEXTRACT_SERVICE_URL}/health"
-    )
     checks["backend_ocr"] = _probe_http(f"{settings.BACKEND_OCR_URL}/health")
 
     overall_ok = all(check.get("ok") for check in checks.values())

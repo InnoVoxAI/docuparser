@@ -9,7 +9,7 @@
 5. [Back-end Core](#back-end-core-backend-core)
 6. [Serviço de Captura de Documentos](#serviço-de-captura-backend-com)
 7. [Serviço de OCR](#serviço-de-ocr-backend-ocr)
-8. [Serviço de Extração de Campos](#serviço-de-extração-langextract-service)
+8. [Extração de campos com LLM](#extração-de-campos-com-llm-backend-ocr-apiv1extract)
 9. [Banco de Dados](#banco-de-dados)
 10. [Estrutura do Banco de Dados](#estrutura-do-banco-de-dados)
 11. [Eventos e Mensageria](#eventos-e-mensageria)
@@ -29,8 +29,7 @@ O DocuParse é um sistema de processamento de documentos baseado em microsservi�
 | Front-end | React + Vite | 5173 | Interface do usuário |
 | backend-core | Django + DRF | 8000 | Orquestração, API principal, autenticação |
 | backend-com | FastAPI | 8070 | Captura de documentos (upload, email, WhatsApp) |
-| backend-ocr | FastAPI | 8080 | Processamento OCR (extração de texto) |
-| langextract-service | FastAPI | 8091 | Extração de campos com LLM |
+| backend-ocr | FastAPI | 8080 | OCR (extração de texto) e extração de campos com LLM (`/api/v1/extract`) |
 | PostgreSQL | postgres:16 | 5432 | Banco de dados relacional |
 | Redis | redis:7 | 6380 | Barramento de eventos + cache |
 | MinIO | minio | 9000/9001 | Object storage (arquivos e textos) |
@@ -52,7 +51,7 @@ O DocuParse é um sistema de processamento de documentos baseado em microsservi�
    backend-ocr (OCR — extração de texto)
          | auto_extract_after_ocr()
          v
-   langextract-service (extração de campos com LLM)
+   backend-ocr /api/v1/extract (extração de campos com LLM)
          |
          v
    ExtractionResult salvo → status VALIDATION_PENDING
@@ -150,7 +149,7 @@ docuparse-project/
 │   │   ├── services/          # Lógica de negócio
 │   │   │   ├── ocr_processor.py       # Processamento OCR + extração automática
 │   │   │   ├── ocr_client.py          # Client HTTP para backend-ocr
-│   │   │   └── langextract_client.py  # Client HTTP para langextract-service
+│   │   │   └── langextract_client.py  # Client HTTP da extração (backend-ocr /api/v1/extract)
 │   │   └── management/commands/
 │   │       └── sweep_stuck_documents.py
 │   ├── users/                 # App de usuários
@@ -172,10 +171,7 @@ docuparse-project/
 │       └── atoms/             # Módulos funcionais (email, whatsapp, upload)
 │
 ├── backend-ocr/               # FastAPI — OCR
-│   └── api/app.py             # Endpoint /api/v1/documents/process
-│
-├── langextract-service/       # FastAPI — extração LLM
-│   └── api/app.py             # Endpoint /api/v1/extract
+│   └── api/app.py             # /api/v1/process (OCR) e /api/v1/extract (LLM, AR-50)
 │
 │   └── api/app.py             # Endpoint /api/v1/classify-layout
 │
@@ -469,7 +465,7 @@ evento, vale a checagem antiga por `original_filename`.
 
 **Testes de ponta a ponta** (AR-36): `jobqueue/tests/test_durable_pipeline.py`, com Postgres e
 tenants reais, o código real do OCR, da extração e do conector do ERP, e só as fronteiras falsas
-(`requests.request` para backend-ocr e langextract, sessões do Superlógica, storage local).
+(`requests.request` para o backend-ocr (OCR e extração), sessões do Superlógica, storage local).
 Cobrem: worker morto no meio do OCR e retomado pelo reaper de outro worker; evento duplo e
 arquivo duplicado; 400 contra 503 com relógio congelado; `erp_dispatch` sem reenvio;
 isolamento entre dois tenants com o mesmo UUID de documento; retry manual depois de `failed`.
@@ -649,7 +645,7 @@ Se a última tentativa terminar em `timeout` ou `failed`, o com grava o marcador
 
 ### Autenticação (AR-64)
 
-Só o backend-core chama o backend-ocr e o langextract-service (pod web: lista de motores e extração manual; worker: OCR e extração da fila). As rotas de negócio (`POST /api/v1/process` e `GET /api/v1/engines` no backend-ocr, `POST /api/v1/extract` no langextract) exigem `Authorization: Bearer <DOCUPARSE_INTERNAL_SERVICE_TOKEN>`. O core manda o header em todas as chamadas (`documents/services/service_errors.py:internal_service_headers`). As regras ficam em `shared/docuparse_auth/internal_token.py` (comparação com `hmac.compare_digest`) e cada serviço tem a dependência FastAPI em `api/internal_auth.py`:
+Só o backend-core chama o backend-ocr (pod web: lista de motores e extração manual; worker: OCR e extração da fila). As rotas de negócio (`POST /api/v1/process`, `GET /api/v1/engines` e `POST /api/v1/extract`) exigem `Authorization: Bearer <DOCUPARSE_INTERNAL_SERVICE_TOKEN>`. O core manda o header em todas as chamadas (`documents/services/service_errors.py:internal_service_headers`). As regras ficam em `shared/docuparse_auth/internal_token.py` (comparação com `hmac.compare_digest`) e a dependência FastAPI fica em `api/internal_auth.py`:
 
 | Situação | Resposta |
 |---|---|
@@ -660,9 +656,9 @@ Só o backend-core chama o backend-ocr e o langextract-service (pod web: lista d
 | Token não configurado fora de dev | 503 e ERROR `internal_token_not_configured` (mais um ERROR no startup) |
 | Token não configurado com `DEPLOYMENT_ENVIRONMENT` dev/local/test | aberto |
 
-`/health`, `/ready` (probes) e `/` ficam abertos. O 401 vira `PermanentServiceError` no core, e o documento falha sem retry. Por isso, num rollout em que o core antigo ainda chama sem o token, e numa rotação do token, use `warn` e volte para `enforce` depois que os `internal_token_missing` pararem. A troca na ConfigMap só vale depois de um `kubectl rollout restart` do ocr e do langextract, e o restart tem que vir **depois** do sync do ArgoCD: confira antes com `kubectl -n <ns> get cm docuparser-config -o jsonpath='{.data.DOCUPARSE_INTERNAL_TOKEN_MODE}'`. O modo não aparece no log de startup (é lido da env a cada request); para confirmar o que vale no pod, `kubectl -n <ns> exec deploy/docuparser-ocr -- printenv DOCUPARSE_INTERNAL_TOKEN_MODE`. Em hml e prod está em `enforce` desde 2026-11-30 (0.0.18).
+`/health`, `/ready` (probes) e `/` ficam abertos. O 401 vira `PermanentServiceError` no core, e o documento falha sem retry. Por isso, num rollout em que o core antigo ainda chama sem o token, e numa rotação do token, use `warn` e volte para `enforce` depois que os `internal_token_missing` pararem. A troca na ConfigMap só vale depois de um `kubectl rollout restart` do ocr, e o restart tem que vir **depois** do sync do ArgoCD: confira antes com `kubectl -n <ns> get cm docuparser-config -o jsonpath='{.data.DOCUPARSE_INTERNAL_TOKEN_MODE}'`. O modo não aparece no log de startup (é lido da env a cada request); para confirmar o que vale no pod, `kubectl -n <ns> exec deploy/docuparser-ocr -- printenv DOCUPARSE_INTERNAL_TOKEN_MODE`. Em hml e prod está em `enforce` desde 2026-11-30 (0.0.18).
 
-No k8s, a NetworkPolicy `docuparser-ocr-ingress`/`docuparser-langextract-ingress` (`apps/docuparser/{hml,prod}/network-policy.yaml`) só deixa entrar os pods `app=docuparser-core` e `app=docuparser-core-worker` (AR-74, metade interna). Core e com ainda não têm policy (AR-74b). O controlador de NetworkPolicy do k3s (kube-router) está ativo (validado em 2026-11-30 em hml e prod) e **rejeita** o tráfego bloqueado: do pod do com, uma chamada ao ocr dá `Connection refused` na hora, não timeout. Teste: `kubectl -n <ns> exec deploy/docuparser-com -- python -c "import urllib.request as u; u.urlopen('http://docuparser-ocr:8080/health', timeout=5)"` deve falhar, e o mesmo do `deploy/docuparser-core -c docuparser-core` deve dar 200. As probes do kubelet passam.
+No k8s, a NetworkPolicy `docuparser-ocr-ingress` (`apps/docuparser/{hml,prod}/network-policy.yaml`) só deixa entrar os pods `app=docuparser-core` e `app=docuparser-core-worker` (AR-74, metade interna). Core e com ainda não têm policy (AR-74b). O controlador de NetworkPolicy do k3s (kube-router) está ativo (validado em 2026-11-30 em hml e prod) e **rejeita** o tráfego bloqueado: do pod do com, uma chamada ao ocr dá `Connection refused` na hora, não timeout. Teste: `kubectl -n <ns> exec deploy/docuparser-com -- python -c "import urllib.request as u; u.urlopen('http://docuparser-ocr:8080/health', timeout=5)"` deve falhar, e o mesmo do `deploy/docuparser-core -c docuparser-core` deve dar 200. As probes do kubelet passam.
 
 ### Engines de OCR disponíveis
 
@@ -704,11 +700,6 @@ O limite também protege o prazo: o core espera no máximo 300 s pela resposta d
 (`ocr_client.py`) e o openrouter chama a API uma página por vez, em série. Ajuste o valor pela
 latência por página observada nos logs (`OpenRouter page_N: X chars`).
 
----
-
-## Serviço de Extração (`langextract-service`)
-
-
 ### Retry do OpenRouter e texto incompleto (AR-89)
 
 Cada chamada ao OpenRouter no OCR por imagem passa por `_post_openrouter`
@@ -734,22 +725,29 @@ confirmada pelos dois modelos é página em branco. Texto incompleto gera WARNIN
 `ocr_completeness` (None nos outros engines e quando o fallback não substituiu o texto do
 Docling). O core loga WARNING `ocr_text_incomplete` e grava o resumo em `ocr.completeness` no
 JSON do texto bruto, que aparece no `ocr_metadata` do detalhe do documento. O status não muda.
-### Tecnologia
+---
+
+## Extração de campos com LLM (backend-ocr `/api/v1/extract`)
+
+Até o AR-50 (decisão D-02, 2026-12) a extração era um serviço próprio, o
+`langextract-service` (porta 8091). Ele foi fundido no backend-ocr para concentrar as
+chamadas pagas ao OpenRouter, o rate limit e o custo num lugar só. O core chama
+`POST {BACKEND_OCR_URL}/api/v1/extract` (`documents/services/langextract_client.py`; o
+nome do cliente e a rota manual `…/langextract` do core ficaram).
 
 | Item | Valor |
 |---|---|
-| Framework | FastAPI 0.115.0 |
-| Porta | 8091 |
-| LLM padrão | `deepseek/deepseek-chat-v3-0324:free` (via OpenRouter) |
+| Código | `backend-ocr/api/routes/extract.py` (HTTP) e `backend-ocr/domain/llm_extractor.py` |
+| Modelo | `EXTRACTION_MODEL` (obrigatório; sem fallback para `OPENROUTER_MODEL`, que é o modelo de visão do OCR) |
+| Timeout da chamada ao LLM | `OPENROUTER_TIMEOUT` (padrão 60 s, por leitura) |
+| Read timeout do core | `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` (padrão 300) |
 
-`POST /api/v1/extract` exige o token interno, com as mesmas regras do backend-ocr (ver "Autenticação (AR-64)" na seção do backend-ocr). `/health` e `/ready` ficam abertos.
-
-### Endpoints
-
-| Método | Endpoint | Descrição |
-|---|---|---|
-| `POST` | `/api/v1/extract` | Extrair campos estruturados de texto |
-| `GET` | `/health` | Health check |
+`POST /api/v1/extract` exige o token interno, como as outras rotas do backend-ocr (ver
+"Autenticação (AR-64)"). Falha do LLM vira 503 quando vale repetir (429, 5xx, conexão; o
+core trata como transitório) e 500 nos outros casos (permanente, o job fica `failed`). Sem
+`EXTRACTION_MODEL` o ocr loga WARNING no startup e o `/extract` responde 500; o `/ready`
+não olha essa variável, porque o OCR funciona sem ela. Os logs do extrator saem como
+`llm_extractor.<evento>` (antes `langextract.llm_extractor.<evento>`).
 
 ### Como funciona a extração
 
@@ -1109,14 +1107,14 @@ LEFT JOIN users_role r ON r.id = up.role_ref_id;
 
 ## Eventos e Mensageria
 
-O processamento de documentos **não** passa pelo barramento: o backend-core chama o backend-ocr e o
-langextract-service por HTTP, em processo (ver "Processamento em segundo plano"). O pipeline antigo por
+O processamento de documentos **não** passa pelo barramento: o backend-core chama o backend-ocr (OCR e
+extração) por HTTP, em processo (ver "Processamento em segundo plano"). O pipeline antigo por
 Redis Streams (workers de OCR, layout e extração e o `consume_events` do core) e o Camunda foram
 removidos em 11/2026.
 
 O barramento (Redis Streams, com fallback para arquivos locais em desenvolvimento) continua recebendo
 os eventos abaixo. Os eventos de ERP também são usados como mensagens dentro do próprio core.
-Só o backend-core e o backend-com publicam; o backend-ocr e o langextract-service não usam Redis.
+Só o backend-core e o backend-com publicam; o backend-ocr não usa Redis.
 Nenhum serviço lê as streams. Cada `XADD` usa `MAXLEN ~ N` (aproximado), e assim a stream guarda só os
 eventos recentes (N = `DOCUPARSE_EVENT_STREAM_MAXLEN`, padrão 10000; `0` desliga o corte).
 
@@ -1136,7 +1134,7 @@ eventos recentes (N = `DOCUPARSE_EVENT_STREAM_MAXLEN`, padrão 10000; `0` deslig
 
 ## Observabilidade e Rastreamento Distribuído
 
-O sistema usa **OpenTelemetry** para rastreamento distribuído (tracing) entre todos os processos de runtime: `backend-com`, `backend-core`, `backend-ocr`, `langextract-service` e `frontend`. O objetivo é reconstruir, por um único `trace_id`, o caminho completo — síncrono e assíncrono — que uma requisição percorre entre serviços.
+O sistema usa **OpenTelemetry** para rastreamento distribuído (tracing) entre todos os processos de runtime: `backend-com`, `backend-core`, `backend-ocr` e `frontend`. O objetivo é reconstruir, por um único `trace_id`, o caminho completo — síncrono e assíncrono — que uma requisição percorre entre serviços.
 
 ### Componentes
 
@@ -1173,7 +1171,7 @@ O Collector aplica `tailsamplingprocessor` (`otel-collector-config.yaml`) com du
 
 `log_event()` (`shared/docuparse_observability/__init__.py`) anexa automaticamente `trace_id`/`span_id` do span ativo, quando existir, permitindo saltar de um log de erro para o trace completo no Jaeger.
 
-O backend-com e o langextract-service chamam `configure_service_logging()` (mesmo módulo) no import do `api/app.py`: põe um handler no root com o formato do backend-ocr (`asctime - name - levelname - message`) e o nível de `DOCUPARSE_LOG_LEVEL` (padrão `INFO`). Antes do AR-68 eles não configuravam logging: o uvicorn só configura os loggers dele, então o INFO da aplicação sumia e o WARNING saía pelo handler de último recurso do Python, sem o `extra`. O core manda `metadata.tenant_id` (o schema do tenant, mesmo valor do `tenant=` do worker) e `metadata.document_id` no `POST /api/v1/extract`, e o langextract os põe nos seus logs. Os valores extraídos (`fields_produced`) só aparecem em `DEBUG`, porque são dados do documento.
+O backend-com chama `configure_service_logging()` (mesmo módulo) no import do `api/app.py`: põe um handler no root com o formato do backend-ocr (`asctime - name - levelname - message`) e o nível de `DOCUPARSE_LOG_LEVEL` (padrão `INFO`). Antes do AR-68 ele não configurava logging: o uvicorn só configura os loggers dele, então o INFO da aplicação sumia e o WARNING saía pelo handler de último recurso do Python, sem o `extra`. O core manda `metadata.tenant_id` (o schema do tenant, mesmo valor do `tenant=` do worker) e `metadata.document_id` no `POST /api/v1/extract`, e o extrator do backend-ocr os põe nos seus logs. Os valores extraídos (`fields_produced`) só aparecem em `DEBUG`, porque são dados do documento. O backend-ocr usa `logging.basicConfig` em INFO e não lê `DOCUPARSE_LOG_LEVEL`.
 
 ### Variáveis de ambiente
 
@@ -1182,7 +1180,7 @@ O backend-com e o langextract-service chamam `configure_service_logging()` (mesm
 | `USE_TELEMETRY` | Todos os serviços (exceto `otel-collector`) | Liga/desliga o tracing (`configure_tracing()` e as instrumentações de biblioteca). Padrão `false` — só ativa exportação/instrumentação quando setada como `true`/`1`/`yes`/`on`. Permite rodar sem um Collector disponível (ex.: servidores onde ele ainda não foi instalado). O `docker-compose.yml` local seta `true` por padrão, já que sobe o `otel-collector` junto |
 | `OTEL_SERVICE_NAME` | Todos os serviços | Nome do serviço no atributo de resource `service.name` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Todos os serviços | Endpoint do Collector (padrão `http://otel-collector:4317`) |
-| `DEPLOYMENT_ENVIRONMENT` | Todos os serviços | Popula `deployment.environment` (dev/staging/production). No backend-core, no backend-ocr e no langextract, `development`/`dev`/`local`/`test` também libera os endpoints internos sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN`. Ausente conta como produção |
+| `DEPLOYMENT_ENVIRONMENT` | Todos os serviços | Popula `deployment.environment` (dev/staging/production). No backend-core e no backend-ocr, `development`/`dev`/`local`/`test` também libera os endpoints internos sem `DOCUPARSE_INTERNAL_SERVICE_TOKEN`. Ausente conta como produção |
 | `OTEL_TAIL_SAMPLING_PERCENTAGE` | `otel-collector` | % de traces sem erro retidos pelo tail sampling (padrão `100`) |
 
 Ver `docs/specs/020-opentelemetry-tracing/quickstart.md` para o passo a passo completo de validação local (subir o stack, disparar uma requisição, localizar o trace no Jaeger, validar resiliência e ausência de dados sensíveis).
@@ -1263,8 +1261,8 @@ Arquivo: `docuparse-project/.env`
 | `OPENROUTER_RETRY_MAX_ATTEMPTS` | `3` | Tentativas por modelo e por página no OCR do OpenRouter para 429/5xx/conexão (backend-ocr, AR-89) |
 | `OPENROUTER_RETRY_MAX_WAIT_SECONDS` | `20` | Teto da espera entre tentativas; `Retry-After` maior que isso desiste sem esperar (AR-89) |
 | `OCR_DOCUMENT_BUDGET_SECONDS` | `270` | Prazo do pedido de OCR para os retries do OpenRouter (backend-ocr). Tem de ficar abaixo de `DOCUPARSE_OCR_TIMEOUT_SECONDS`; subir junto com ele (AR-89) |
-| `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada ao langextract-service (antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
-| `LANGEXTRACT_MODEL` | `deepseek/deepseek-chat-v3-0324:free` | Modelo de texto para extração |
+| `DOCUPARSE_EXTRACTION_TIMEOUT_SECONDS` | `300` | Read timeout do core na chamada de extração (backend-ocr `/api/v1/extract`; antes 120 s fixos). O `ReadTimeout` é permanente: a extração falha na 1ª tentativa e o retry é manual, pelo botão "Tentar extração de novo" no modal de logs da ingestão (AR-39) |
+| `EXTRACTION_MODEL` | `deepseek/deepseek-chat-v3-0324:free` (compose) | Modelo de texto da extração no backend-ocr. Era `LANGEXTRACT_MODEL` até o AR-50 |
 
 ### Admin
 
@@ -1316,8 +1314,8 @@ envio se perder, a próxima tentativa acha a despesa no ERP e marca como enviada
 
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `DOCUPARSE_INTERNAL_SERVICE_TOKEN` | — | Token Bearer para comunicação entre serviços (com → core, core → backend-ocr e langextract). Obrigatório fora de dev: sem ele, os endpoints internos recusam chamadas anônimas com 503 (usuário com JWT continua passando) e o boot registra um erro. Só fica aberto quando `DEPLOYMENT_ENVIRONMENT` é `development`, `dev`, `local` ou `test` |
-| `DOCUPARSE_INTERNAL_TOKEN_MODE` | `enforce` | backend-ocr e langextract (AR-64). `enforce` recusa (401) chamada sem o token. `warn` aceita sem header e loga `internal_token_missing`. Bearer errado é sempre 401. Use `warn` só no rollout e na rotação do token |
+| `DOCUPARSE_INTERNAL_SERVICE_TOKEN` | — | Token Bearer para comunicação entre serviços (com → core, core → backend-ocr). Obrigatório fora de dev: sem ele, os endpoints internos recusam chamadas anônimas com 503 (usuário com JWT continua passando) e o boot registra um erro. Só fica aberto quando `DEPLOYMENT_ENVIRONMENT` é `development`, `dev`, `local` ou `test` |
+| `DOCUPARSE_INTERNAL_TOKEN_MODE` | `enforce` | backend-ocr (AR-64). `enforce` recusa (401) chamada sem o token. `warn` aceita sem header e loga `internal_token_missing`. Bearer errado é sempre 401. Use `warn` só no rollout e na rotação do token |
 | `DOCUPARSE_EMAIL_WEBHOOK_TOKEN` | — | Token para validar webhooks de e-mail |
 | `DOCUPARSE_WHATSAPP_WEBHOOK_TOKEN` | — | Token para validar webhooks WhatsApp |
 
@@ -1353,7 +1351,6 @@ Manifestos em `apps/docuparser/{hml,prod}/docuparser-*/deployment.yaml`, no repo
 | core (initContainer `release`) | — | — | 100m / 384Mi | 1Gi |
 | com | `GET /health` | `GET /ready` | 50m / 128Mi | 512Mi |
 | ocr | `GET /health` | `GET /ready` | 100m / 256Mi | 1536Mi |
-| langextract | `GET /health` | `GET /ready` | 50m / 128Mi | 512Mi |
 | core worker (fila) | exec `/tmp/worker-alive` < 90 s | — | 100m / 384Mi | 1Gi |
 | CronJob do sweep | — | — | 50m / 256Mi | 512Mi |
 
@@ -1370,6 +1367,6 @@ Manifestos em `apps/docuparser/{hml,prod}/docuparser-*/deployment.yaml`, no repo
 - **Rotas `async def` não podem chamar I/O bloqueante** (requests, urllib, imaplib, boto3,
   Tesseract). Isso para o event loop do uvicorn, o `/health` deixa de responder e a liveness
   reinicia o pod no meio do trabalho. Use `await run_in_threadpool(...)`, como no
-  `/api/v1/process` do ocr, no `/api/v1/extract` do langextract e nas rotas de ingestão e de
+  `/api/v1/process` e no `/api/v1/extract` do ocr e nas rotas de ingestão e de
   poll do com. Cada serviço tem um teste que confere que o `/health` responde enquanto a rota
   de trabalho está bloqueada.

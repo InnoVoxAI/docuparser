@@ -44,7 +44,7 @@
   AR-34; o worker da fila faz isso no próprio loop).
 - Desde o AR-34 o web não tem mais pool em memória: o gunicorn roda com `GUNICORN_WORKERS`
   (padrão 2), e o processamento depende do processo `worker`.
-- A tag de imagem em hml e prod é a 0.0.18 (`main` @ `6bc76dd03d`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
+- A tag de imagem em hml é a 0.0.19 (`staging` @ `74cfd3f9c4`, 2026-12-01). Em prod continua a 0.0.18 (`main` @ `6bc76dd03d`, 2026-11-30). Não há tags git: compare o commit do CI Bot no repo
   k8s ("Updating the image tag") com o `git log origin/main`.
 - Os testes do backend-com **falham com 401 quando rodados pelo `run_script.sh`**: o `.env`
   injeta credenciais que ativam a autenticação. Rode-os com `uv run --frozen --all-extras
@@ -56,7 +56,104 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-12-01, 32ª sessão)
+## Próxima sessão (estado em 2026-12-02, 36ª sessão)
+
+**AR-50..53 feitos em `dev` (`3644b05`), sem deploy.** O langextract-service foi fundido
+no backend-ocr (`POST /api/v1/extract`), e o core chama `{BACKEND_OCR_URL}/api/v1/extract`. A
+variável do modelo agora é `EXTRACTION_MODEL`. Detalhes em "Como ficou" na fase 3 do tasks.md e
+na nota `decisions/AR-50..53 - langextract fundido no backend-ocr`.
+
+Deploy da próxima versão (0.0.20), nesta ordem:
+1. Repo k8s: mergear `chore/docuparser-extraction-model` (`01d6d77`) **antes** do build. O
+   `envFrom` só é lido no start do pod, e o ocr novo sem `EXTRACTION_MODEL` responde 500 no
+   `/extract`.
+2. Promover `dev` → `staging` → `main`. O CI não builda mais o langextract; o pod dele fica na
+   0.0.19 (o sed só troca a imagem do próprio serviço), sem chamador.
+3. **Ordem do deploy:** o `ci.yaml` agora faz ocr → core → com (antes core → com → ocr), para o
+   core novo não chamar um ocr sem `/api/v1/extract` (404 permanente). Cada job só grava a tag no
+   repo k8s; o ArgoCD sincroniza depois, então a janela ficou pequena, não zero (o build do core
+   leva minutos, e o ocr costuma terminar o rollout antes). O que falhar nela, refaça pelo botão
+   "Tentar extração de novo".
+4. Smoke em hml: upload até VALIDATION_PENDING com campos extraídos; `kubectl logs` do ocr com
+   `llm_extractor.llm_call_success`; nenhum tráfego no pod do langextract.
+5. Depois do smoke: mergear `chore/docuparser-remove-langextract` (`c198ea3`) e, como o ArgoCD
+   roda com `prune: false`, apagar à mão `deploy/docuparser-langextract`,
+   `svc/docuparser-langextract` e `networkpolicy/docuparser-langextract-ingress` em
+   `docuparser-hml` e `docuparser`.
+
+`.env` local (o agente não edita): trocar `LANGEXTRACT_MODEL` por `EXTRACTION_MODEL` e apagar
+`LANGEXTRACT_SERVICE_URL`. O resto do plano da 35ª continua valendo (smoke de hml passos 3 e 5,
+`staging`→`main`, AR-74b).
+
+## Estado anterior (35ª sessão)
+
+**AR-97 feito em `dev`, sem bump e sem deploy** (linha no `work_in_progress.md`). É o bug do badge
+"Erro" que continuava depois de um retry que deu certo. O dashboard agora só conta o ERROR que ainda
+é a última execução da etapa. O langextract trata `Connection reset by peer` como falha que ganha
+nova tentativa (503). `metadata.extraction` perde o erro antigo quando começa uma nova tentativa. O
+modal numera as tentativas pela ordem na etapa e mostra o erro superado como "tentativa anterior".
+Entra na próxima versão (0.0.20), junto com o que mais vier.
+
+**AR-72 também feito em `dev`**: `/ready` do core checa o banco, e o do backend-ocr checa os motores
+padrão. Detalhes no `work_in_progress.md`. **`DEPLOYMENT_ENVIRONMENT` no repo k8s:** branch
+`chore/docuparser-deployment-environment` (`2907ef1`, a partir de `origin/main`, sem push) põe
+`hml`/`prod` no `docuparser-config`. Os valores não abrem endpoint sem token (só
+development/dev/local/test abrem). O tracing deixa de marcar `deployment.environment=development`.
+O `envFrom` só lê no start do pod, então vale mergear antes do deploy da 0.0.20, que reinicia tudo. O resto do plano abaixo não muda:
+terminar o smoke de hml (passos 3 e 5), `staging`→`main` e AR-74b.
+
+## Estado anterior (33ª e 34ª sessões)
+
+**0.0.19 com deploy em hml (PR #92, `staging` @ `74cfd3f9c4`), sem checagem no cluster ainda.
+Prod segue na 0.0.18.** Próximo passo: checar o hml e fazer o smoke das ARs da 0.0.19. Cada
+`kubectl` quem roda é o usuário, que cola o resultado; ação que mude o cluster só com confirmação.
+
+- Testes do front atualizados (`ac0ed21f25`): Frontend CI verde de novo (228 passed).
+- Versão 0.0.19 (`8178953aac`). O push em `dev` não dispara o Backend CI quando só a raiz muda;
+  o PR #92 rodou Backend + Frontend CI verdes, e o CI de `staging` (46717995066) fez os 4 deploys.
+- Repo k8s: 4 commits do CI Bot com a 0.0.19 em hml (`4105040`..`2c5cb04`), inclusive os
+  CronJobs e o worker. Nada no k8s precisou entrar antes.
+- Front: Cloudflare Pages (fora deste pipeline). O usuário publicou o front da 0.0.19.
+
+**Smoke de hml em 2026-12-02 (34ª sessão), parcial.** Passaram os passos 1, 2, 4 e 10: pods e CronJobs na 0.0.19,
+ArgoCD Synced, sem ERROR de startup, upload `synced:201` sem marcador, duplicado 409 sem job novo,
+replay com `errors=0`. Os 3 replays com Error de 30/11 vieram do deploy (`Unknown command`), já
+esperado. Na sequência passaram também o 7 (escaneado de 1 página com `text_chars_total 0` → `scanned_image` → OpenRouter
+em modo imagem, 10 s), o 8 (`skipped_no_schema` nos dois jobs) e o 9 (faixa azul e botão escondido com o job
+na fila). O 6 não ocorreu: sem 429 nem página perdida. Pendentes: o 3 (o daemon de e-mail ainda não roda em
+hml) e o 5 (falta um escaneado de 16+ páginas). Ajuste pequeno de tela: no modal, toda nova tentativa manual
+aparece como "tentativa 1", porque o número é o `attempts` do job, e cada retry cria um job novo. O usuário vai passar os testes para a equipe de testers, pelo roteiro em Claude Docs
+(https://claude.ai/artifact/AjZ28PWr53fjqaBRPkhBxt). Bug novo, ainda sem AR: o badge "Erro" fica
+preso depois de um retry que deu certo (nota `features/Pendente - badge Erro preso após retry que deu certo`).
+No pod, o `manage.py` roda com `uv run --frozen python manage.py ...`.
+**Checagem de antes do merge do AR-74b, feita em 2026-12-02:** o traefik roda em `kube-system` sem hostNetwork.
+Só os ConfigMaps `docuparser/docuparser-config` e `docuparser-hml/docuparser-config` citam core ou com, e nenhum
+deployment ou CronJob de outro namespace os cita. Para o merge, falta só a ordem combinada: smoke de hml →
+`staging`→`main` → smoke de prod → rebase dos dois branches sobre o `main` e PRs (hml, depois prod). Se o
+daemon de e-mail subir fora do namespace do docuparser, a policy precisa liberar o namespace dele.
+
+### Roteiro do smoke de hml da 0.0.19 (namespace `docuparser-hml`)
+1. Pods Ready em 0.0.19 sem restart; sync do ArgoCD feito; sem ERROR de startup no com (AR-94)
+   e no core.
+2. **AR-62 + AR-96, upload manual:** chega a VALIDATION_PENDING; no com,
+   `document_received_core_synced`, sem `pending-core-sync.json`; o original gravado pelo core.
+3. **AR-96, e-mail com anexo:** o mesmo, sem marcador e sem 400 de `X-Tenant`.
+4. **AR-62, duplicado:** reenviar o mesmo arquivo → 409, sem job novo e sem objeto órfão.
+5. **AR-88:** escaneado de 16+ páginas → 422 e OCR_FAILED na 1ª tentativa; um de ~15 páginas
+   termina antes de 300 s.
+6. **AR-89/95:** log do ocr com `openrouter_retry` se houver 429; num escaneado com página
+   perdida, `openrouter_ocr_incomplete` no ocr, `ocr_text_incomplete` no core e o aviso âmbar
+   (`OcrIncompleteAlert`) no painel de validação.
+7. **AR-92:** PDF sem camada de texto é tratado como `scanned_image` (vai ao OCR de visão).
+8. **AR-90:** documento sem schema → caixa "Sem extração" e `payload->>'outcome' = 'skipped_no_schema'`.
+9. **AR-91:** retry de extração → faixa de nova tentativa no modal enquanto o job está queued/running.
+10. CronJob do replay `Complete` com `errors=0`.
+
+Depois do smoke de hml: PR `staging` → `main` (prod recebe a 0.0.19), as mesmas checagens em
+prod, incluindo o smoke de prod da 0.0.18 (roteiro da 28ª). Depois, o AR-74b (checagem no cluster
+antes do merge) e o teste de modelo de visão. O AR-93 continua fora desta revisão.
+
+## Estado anterior (32ª sessão), mantido como histórico
 
 **AR-95, AR-92, AR-96 e AR-62 commitados em `dev`, sem bump e sem deploy. AR-74b em branches
 locais do repo k8s.** Tudo entra na 0.0.19 com AR-88/89/90/91/94.

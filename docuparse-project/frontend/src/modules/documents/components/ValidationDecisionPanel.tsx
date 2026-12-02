@@ -6,6 +6,7 @@ import { ClassificationReviewPanel } from './ClassificationReviewPanel'
 import { DocumentMetadataPanel } from './DocumentMetadataPanel'
 import { ErpSendPanel } from './ErpSendPanel'
 import { LangExtractPanel } from './LangExtractPanel'
+import { OcrIncompleteAlert } from './OcrIncompleteAlert'
 import { RejectReasonDialog } from './RejectReasonDialog'
 import { ValidationActionsBar } from './ValidationActionsBar'
 
@@ -117,6 +118,7 @@ export function ValidationDecisionPanel({
                         onReject={() => setRejectDialogOpen(true)}
                     />
                     {submitError && !rejectDialogOpen ? <Alert tone="error">{submitError}</Alert> : null}
+                    <OcrIncompleteAlert document={selectedDocument} />
 
                     <DocumentMetadataPanel document={selectedDocument} />
                     <ClassificationReviewPanel document={selectedDocument} onChanged={onClassificationChanged} />

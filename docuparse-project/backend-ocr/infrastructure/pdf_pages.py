@@ -10,6 +10,11 @@ Aqui as páginas saem uma por vez (gerador), e um PDF acima de `OCR_MAX_SCANNED_
 páginas é recusado antes de qualquer renderização com `ScannedPdfTooLargeError`. A rota
 devolve 422, que o core trata como falha permanente (o documento vai para OCR_FAILED na
 primeira tentativa).
+
+O padrão caiu de 30 para 15 páginas no AR-88: a ~17 s por página no OpenRouter, um PDF de
+23 páginas levou 383 s, e o core desiste em 300 s (`DOCUPARSE_OCR_TIMEOUT_SECONDS`, que fica
+abaixo do drain de 330 s do worker). O OCR terminava e devolvia 200 a um pedido abandonado,
+com a chamada paga perdida. Com 15 páginas são ~255 s, dentro do prazo.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 MAX_SCANNED_PAGES_ENV = "OCR_MAX_SCANNED_PAGES"
-DEFAULT_MAX_SCANNED_PAGES = 30
+DEFAULT_MAX_SCANNED_PAGES = 15
 
 
 class ScannedPdfTooLargeError(Exception):

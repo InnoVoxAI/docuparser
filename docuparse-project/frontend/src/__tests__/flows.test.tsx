@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from './mocks/server'
 import { paginatedDocuments } from './mocks/handlers'
 import { renderApp } from './utils'
+import { NAV_ITEMS, navPath } from '../app/navigation'
 
 // US1 / T019 — integração de Inbox / Dashboard (rejeitados) /
 // Configurações, dirigida pela árvore real da aplicação com MSW.
@@ -50,9 +51,14 @@ function doc(overrides: Record<string, unknown>) {
     }
 }
 
+// "/" é a Visão Geral de Processos, sem sidebar (só o menu flutuante). As telas
+// da sidebar continuam nas próprias rotas: o teste abre a rota da tela e clica
+// no item da sidebar, que precisa estar lá.
 async function navigate(label: string) {
     const user = userEvent.setup()
-    renderApp()
+    const item = NAV_ITEMS.find((nav) => nav.label === label)
+    if (!item) throw new Error(`item de navegação desconhecido: ${label}`)
+    renderApp(navPath(item.id))
     await user.click((await screen.findAllByText(label))[0])
     return user
 }

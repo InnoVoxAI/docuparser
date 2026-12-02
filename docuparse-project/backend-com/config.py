@@ -73,10 +73,15 @@ class Settings:
         "BACKEND_CORE_DOCUMENT_RECEIVED_URL",
         "http://127.0.0.1:8000/api/ocr/events/document-received",
     )
-    # AR-68: o handler do core faz advisory lock e enqueue; 2 s fixos davam
-    # `failed` com o documento criado no core.
-    core_sync_timeout_seconds = _positive_float_env(
-        "DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS", 15.0
+    # AR-62: upload com os bytes. Vazia, deriva da BACKEND_CORE_DOCUMENT_RECEIVED_URL
+    # trocando `document-received` por `document-upload`.
+    backend_core_document_upload_url = _env("BACKEND_CORE_DOCUMENT_UPLOAD_URL")
+    # AR-62: o pedido agora leva o arquivo (até DOCUPARSE_MAX_UPLOAD_BYTES, 20 MB) e
+    # a escrita no storage do core; os 15 s do AR-68 (DOCUPARSE_CORE_SYNC_TIMEOUT_SECONDS,
+    # removida) não bastam. Fica abaixo dos 120 s do
+    # gunicorn do core.
+    core_upload_timeout_seconds = _positive_float_env(
+        "DOCUPARSE_CORE_UPLOAD_TIMEOUT_SECONDS", 60.0
     )
     backend_core_email_settings_url = _env(
         "BACKEND_CORE_EMAIL_SETTINGS_URL",

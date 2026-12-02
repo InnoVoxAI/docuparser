@@ -41,6 +41,8 @@ class OCRClient:
         if engine:
             data["selected_engine"] = engine
 
+        # AR-88: o prazo vem de DOCUPARSE_OCR_TIMEOUT_SECONDS (padrão 300).
+        timeout = getattr(settings, "DOCUPARSE_OCR_TIMEOUT_SECONDS", 300)
         return request_json(
             SERVICE_NAME,
             "POST",
@@ -48,5 +50,5 @@ class OCRClient:
             files=files,
             data=data,
             headers=internal_service_headers(),
-            timeout=300,
+            timeout=timeout,
         )

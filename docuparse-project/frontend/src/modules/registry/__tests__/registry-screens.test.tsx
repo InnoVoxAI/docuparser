@@ -134,7 +134,8 @@ describe('Cadastros (listagem, sincronização e cadastro manual)', () => {
         )
         renderApp('/registry')
         await userEvent.click(await screen.findByRole('button', { name: /Sincronizar com Superlógica/ }))
-        expect(await screen.findByRole('link', { name: 'Revisar 3 propostas' })).toBeInTheDocument()
+        // O lote que esta tela iniciou terminou com propostas: vai direto à confirmação.
+        await waitFor(() => expect(window.location.pathname).toBe('/registry-import'))
         expect(started).toBe(true)
     })
 

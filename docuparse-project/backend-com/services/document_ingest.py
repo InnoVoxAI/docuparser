@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import socket
@@ -41,6 +42,7 @@ class CoreSyncResult:
     status: str  # "synced:<http>", "timeout", "failed" ou "disabled"
     error: str = ""
     attempts: int = 0
+    file_uri: str = ""  # AR-62: URI que o core gravou, quando ele responde
 
     @property
     def needs_replay(self) -> bool:
@@ -85,11 +87,12 @@ def ingest_document(
         raise ValueError(f"unsupported content_type: {content_type}")
 
     document_id = uuid4()
-    storage = get_storage()
-    stored = storage.put_bytes(
-        document_original_key(tenant_id, str(document_id)), content
-    )
+    original_key = document_original_key(tenant_id, str(document_id))
+    sha256 = hashlib.sha256(content).hexdigest()
 
+    # AR-62: o caminho normal manda os bytes ao core, que grava o original e cria
+    # o documento numa transação. Até o core responder, `file.uri` leva só a
+    # chave (o storage aceita chave ou URI); o core troca pela URI gravada.
     event = DocumentReceivedEvent(
         tenant_id=tenant_id,
         document_id=document_id,
@@ -101,38 +104,48 @@ def ingest_document(
             "sender": sender,
             "source_thread_id": source_thread_id,
             "file": {
-                "uri": stored.uri,
+                "uri": original_key,
                 "content_type": content_type,
                 "filename": filename,
-                "size_bytes": stored.size_bytes,
-                "sha256": stored.sha256,
+                "size_bytes": len(content),
+                "sha256": sha256,
             },
             "metadata": metadata or {},
         },
     )
     event_payload = event.model_dump(mode="json")
-    # O core primeiro, o evento depois (AR-66): no 409 de duplicado não sobra evento
-    # nem original órfão. Em `timeout` o core pode ter criado o documento, e em
-    # `failed` também (resposta perdida), então o evento é publicado do mesmo jeito.
-    try:
-        core_sync = _sync_document_received_to_core(
-            event_payload, tenant_slug=tenant_slug, skip_auto_process=skip_auto_process
-        )
-    except DuplicateDocumentError:
-        _discard_original(storage, stored.uri, tenant_id, document_id)
-        raise
+    # O core primeiro, o evento depois (AR-66): no 409 de duplicado não sobra evento.
+    # Desde o AR-62 o com não grava nada antes do core, então não há original a apagar.
+    core_sync = _upload_document_to_core(
+        event_payload,
+        content,
+        tenant_slug=tenant_slug,
+        skip_auto_process=skip_auto_process,
+    )
     core_sync_status = core_sync.status
-    if core_sync.needs_replay:
-        # AR-60/61: o `replay_pending_ingest` do core cria o documento depois.
-        _write_pending_core_sync_marker(
-            storage,
-            tenant_id=tenant_id,
-            document_id=str(document_id),
-            event_payload=event_payload,
-            tenant_slug=tenant_slug,
-            skip_auto_process=skip_auto_process,
-            core_sync=core_sync,
-        )
+    file_uri = core_sync.file_uri or original_key
+    if core_sync.needs_replay or core_sync_status == "disabled":
+        # Opção (a) do D-03/AR-62: só quando o core não recebeu (ou não está
+        # ligado) o com grava o original. Em `timeout` o core pode ter gravado a
+        # mesma chave com os mesmos bytes, então sobrescrever não faz mal. Uma
+        # falha aqui sobe para quem chamou: o documento não está em lugar nenhum.
+        storage = get_storage()
+        stored = storage.put_bytes(original_key, content)
+        file_uri = stored.uri
+        event_payload["data"]["file"]["uri"] = stored.uri
+        if core_sync.needs_replay:
+            # AR-60/61: o `replay_pending_ingest` do core cria o documento depois.
+            _write_pending_core_sync_marker(
+                storage,
+                tenant_id=tenant_id,
+                document_id=str(document_id),
+                event_payload=event_payload,
+                tenant_slug=tenant_slug,
+                skip_auto_process=skip_auto_process,
+                core_sync=core_sync,
+            )
+    else:
+        event_payload["data"]["file"]["uri"] = file_uri
     event_bus_from_env(settings.local_event_dir).publish(
         "document.received", event_payload
     )
@@ -144,35 +157,20 @@ def ingest_document(
         correlation_id=str(event.correlation_id),
         event_type=event.event_type,
         channel=channel,
-        file_uri=stored.uri,
+        file_uri=file_uri,
         core_sync_status=core_sync_status,
     )
 
     return {
         "document_id": str(document_id),
         "event_id": str(event.event_id),
-        "file_uri": stored.uri,
-        "size_bytes": stored.size_bytes,
-        "sha256": stored.sha256,
+        "file_uri": file_uri,
+        "size_bytes": len(content),
+        "sha256": sha256,
         "event_type": event.event_type,
         "channel": channel,
         "core_sync_status": core_sync_status,
     }
-
-
-def _discard_original(storage, uri: str, tenant_id: str, document_id) -> None:  # noqa: ANN001
-    """Apaga o original de um upload que o core recusou como duplicado.
-
-    A chave usa o `document_id` novo, que nenhum documento do core referencia.
-    Uma falha aqui só vai para o log: o 409 segue para quem chamou.
-    """
-    try:
-        storage.delete(uri)
-    except Exception:
-        logger.exception(
-            "document_duplicate_original_delete_failed",
-            extra={"tenant_id": tenant_id, "document_id": str(document_id), "uri": uri},
-        )
 
 
 def _write_pending_core_sync_marker(
@@ -232,26 +230,74 @@ def _write_pending_core_sync_marker(
     )
 
 
-def _sync_document_received_to_core(
-    event_payload: dict, *, tenant_slug: str = "", skip_auto_process: bool = False
-) -> CoreSyncResult:
-    """Avisa o core, repetindo só as falhas rápidas (AR-60).
+def core_document_upload_url() -> str:
+    """URL do upload no core (AR-62).
 
-    Todas as tentativas mandam o mesmo payload: o core é idempotente pelo
-    `event_id`, então uma resposta perdida seguida de nova tentativa não duplica.
+    `BACKEND_CORE_DOCUMENT_UPLOAD_URL` quando definida; senão, a mesma base da
+    `BACKEND_CORE_DOCUMENT_RECEIVED_URL` com `document-upload`, para o deploy não
+    precisar de chave nova. Vazia desliga o envio ao core.
     """
-    if not settings.backend_core_document_received_url:
+    if settings.backend_core_document_upload_url:
+        return settings.backend_core_document_upload_url
+    received = settings.backend_core_document_received_url
+    if not received:
+        return ""
+    base, sep, last = received.rstrip("/").rpartition("/")
+    if sep and last == "document-received":
+        return f"{base}/document-upload"
+    return received
+
+
+def _multipart_body(event_payload: dict, content: bytes, boundary: str) -> bytes:
+    file_ref = (event_payload.get("data") or {}).get("file") or {}
+    filename = str(file_ref.get("filename") or "upload").replace('"', "")
+    content_type = str(file_ref.get("content_type") or "application/octet-stream")
+    event_json = json.dumps(event_payload, separators=(",", ":"))
+    return b"".join(
+        [
+            f"--{boundary}\r\n".encode(),
+            b'Content-Disposition: form-data; name="event"\r\n',
+            b"Content-Type: application/json; charset=utf-8\r\n\r\n",
+            event_json.encode("utf-8"),
+            f"\r\n--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode(),
+            f"Content-Type: {content_type}\r\n\r\n".encode(),
+            content,
+            f"\r\n--{boundary}--\r\n".encode(),
+        ]
+    )
+
+
+def _upload_document_to_core(
+    event_payload: dict,
+    content: bytes,
+    *,
+    tenant_slug: str = "",
+    skip_auto_process: bool = False,
+) -> CoreSyncResult:
+    """Manda o evento e os bytes ao core, repetindo só as falhas rápidas (AR-60).
+
+    Todas as tentativas mandam o mesmo corpo: o core é idempotente pelo
+    `document_id`, então uma resposta perdida seguida de nova tentativa devolve o
+    documento já criado (200), sem duplicar.
+    """
+    url = core_document_upload_url()
+    if not url:
         return CoreSyncResult("disabled")
 
-    url = settings.backend_core_document_received_url
     if skip_auto_process:
         url = f"{url}?skip_auto_process=true"
-    body = json.dumps(event_payload, separators=(",", ":")).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    boundary = f"docuparse-{uuid4().hex}"
+    body = _multipart_body(event_payload, content, boundary)
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
     if settings.internal_service_token:
         headers["Authorization"] = f"Bearer {settings.internal_service_token}"
-        if tenant_slug:
-            headers["X-Tenant"] = tenant_slug
+        # AR-96: o core exige X-Tenant com o token interno. Só o upload manual
+        # tem slug (do JWT); e-mail, IMAP e WhatsApp mandam o tenant em
+        # `tenant_id`, que já é o slug (é ele que monta a chave no storage).
+        x_tenant = tenant_slug or str(event_payload.get("tenant_id") or "").strip()
+        if x_tenant:
+            headers["X-Tenant"] = x_tenant
     request = urllib.request.Request(
         url,
         data=body,
@@ -272,11 +318,12 @@ def _attempt_core_sync(
     request: urllib.request.Request, event_payload: dict, url: str, *, attempt: int
 ) -> tuple[CoreSyncResult, bool]:
     """Uma tentativa. Devolve o resultado e se a falha pode ser repetida."""
-    timeout = settings.core_sync_timeout_seconds
+    timeout = settings.core_upload_timeout_seconds
     started = time.monotonic()
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             status = response.status
+            file_uri = _file_uri_from_response(response)
     except urllib.error.HTTPError as exc:
         if exc.code == 409:
             try:
@@ -322,7 +369,16 @@ def _attempt_core_sync(
         attempt,
         _elapsed_ms(started),
     )
-    return CoreSyncResult(f"synced:{status}", "", attempt), False
+    return CoreSyncResult(f"synced:{status}", "", attempt, file_uri), False
+
+
+def _file_uri_from_response(response) -> str:  # noqa: ANN001
+    """`file_uri` do detalhe que o core devolve; vazio se não der para ler."""
+    try:
+        body = json.loads(response.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001 - a URI é só informativa para o com
+        return ""
+    return str(body.get("file_uri") or "") if isinstance(body, dict) else ""
 
 
 def _is_fast_failure(exc: BaseException) -> bool:

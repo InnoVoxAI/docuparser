@@ -37,10 +37,13 @@ Optional:
 from __future__ import annotations
 
 import base64
+import contextvars
 import json
 import logging
 import os
+import random
 import re
+import time
 from typing import Any
 
 import cv2
@@ -225,6 +228,169 @@ def _extract_ocr_text(result: dict[str, Any]) -> str:
 OPENROUTER_EMPTY_TEXT_FALLBACK_MODEL = "qwen/qwen2.5-vl-72b-instruct"
 
 
+# ── Retry para erros transitórios (AR-89) ───────────────────────────────────
+#
+# No smoke de hml da 0.0.17, 6 de 23 páginas voltaram com 429 ("temporarily
+# rate-limited upstream") e foram perdidas sem retry. Aqui cada chamada repete
+# 429, 5xx de gateway e erro de conexão com backoff (respeitando `Retry-After`),
+# sem passar do prazo do documento: o core desiste em 300 s
+# (`DOCUPARSE_OCR_TIMEOUT_SECONDS`), e retry depois disso é chamada paga perdida.
+# Timeout não repete: cada um já consome `timeout_s` do prazo.
+
+RETRY_MAX_ATTEMPTS_ENV = "OPENROUTER_RETRY_MAX_ATTEMPTS"
+DEFAULT_RETRY_MAX_ATTEMPTS = 3
+RETRY_MAX_WAIT_ENV = "OPENROUTER_RETRY_MAX_WAIT_SECONDS"
+DEFAULT_RETRY_MAX_WAIT_SECONDS = 20.0
+DOCUMENT_BUDGET_ENV = "OCR_DOCUMENT_BUDGET_SECONDS"
+DEFAULT_DOCUMENT_BUDGET_SECONDS = 270.0
+
+_TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
+
+# Prazo (time.monotonic) do documento em processamento. Fica num ContextVar para
+# não mudar a assinatura de _call_openrouter, que os testes substituem.
+_document_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "openrouter_document_deadline", default=None
+)
+
+_sleep = time.sleep  # substituível nos testes
+
+
+class OpenRouterHTTPError(RuntimeError):
+    """Erro HTTP do OpenRouter (status >= 400 ou corpo `{"error": ...}`)."""
+
+    def __init__(
+        self, status_code: int, message: str, retry_after: float | None = None
+    ) -> None:
+        self.status_code = status_code
+        self.retry_after = retry_after
+        super().__init__(f"OpenRouter HTTP {status_code}: {message}")
+
+    @property
+    def transient(self) -> bool:
+        return self.status_code in _TRANSIENT_STATUS
+
+
+def _env_number(name: str, default: float, cast: type = float) -> Any:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return cast(default)
+    try:
+        value = cast(raw)
+    except ValueError:
+        value = None
+    if value is None or value <= 0:
+        logger.warning("%s inválido (%r); usando o padrão %s", name, raw, default)
+        return cast(default)
+    return value
+
+
+def retry_max_attempts() -> int:
+    return _env_number(RETRY_MAX_ATTEMPTS_ENV, DEFAULT_RETRY_MAX_ATTEMPTS, int)
+
+
+def retry_max_wait_seconds() -> float:
+    return _env_number(RETRY_MAX_WAIT_ENV, DEFAULT_RETRY_MAX_WAIT_SECONDS)
+
+
+def document_budget_seconds() -> float:
+    return _env_number(DOCUMENT_BUDGET_ENV, DEFAULT_DOCUMENT_BUDGET_SECONDS)
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """Só o formato em segundos; a forma HTTP-date cai no backoff padrão."""
+    if not value:
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
+
+
+def _post_openrouter(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    timeout_s: int,
+    page_label: str,
+) -> dict[str, Any]:
+    """POST com retry para erros transitórios. Devolve o corpo JSON com `choices`."""
+    model = payload.get("model")
+    max_attempts = retry_max_attempts()
+    max_wait = retry_max_wait_seconds()
+
+    attempt = 1
+    while True:
+        try:
+            resp = requests.post(url, headers=headers, json=payload, timeout=timeout_s)
+            if resp.status_code >= 400:
+                raise OpenRouterHTTPError(
+                    resp.status_code,
+                    resp.text[:400],
+                    retry_after=_parse_retry_after(resp.headers.get("Retry-After")),
+                )
+            body = resp.json()
+            if isinstance(body, dict) and body.get("error") and not body.get("choices"):
+                # O OpenRouter às vezes devolve 200 com o erro do provedor no corpo.
+                error = body["error"] if isinstance(body["error"], dict) else {}
+                code = error.get("code")
+                raise OpenRouterHTTPError(
+                    code if isinstance(code, int) else 502,
+                    str(error.get("message") or body["error"])[:400],
+                )
+            return body
+        except (OpenRouterHTTPError, requests.ConnectionError) as exc:
+            transient = (
+                exc.transient
+                if isinstance(exc, OpenRouterHTTPError)
+                else not isinstance(exc, requests.Timeout)
+            )
+            status = getattr(exc, "status_code", "connection_error")
+            if not transient or attempt >= max_attempts:
+                raise
+
+            retry_after = getattr(exc, "retry_after", None)
+            if retry_after is not None:
+                if retry_after > max_wait:
+                    logger.warning(
+                        "openrouter_retry_skipped page=%s model=%s status=%s "
+                        "reason=retry_after_too_long retry_after_s=%.1f max_wait_s=%.1f",
+                        page_label,
+                        model,
+                        status,
+                        retry_after,
+                        max_wait,
+                    )
+                    raise
+                wait = retry_after
+            else:
+                wait = min(max_wait, 2.0**attempt) + random.uniform(0, 1)
+
+            deadline = _document_deadline.get()
+            if deadline is not None and time.monotonic() + wait >= deadline:
+                logger.warning(
+                    "openrouter_retry_skipped page=%s model=%s status=%s "
+                    "reason=document_deadline wait_s=%.1f",
+                    page_label,
+                    model,
+                    status,
+                    wait,
+                )
+                raise
+
+            logger.warning(
+                "openrouter_retry page=%s model=%s attempt=%d/%d status=%s wait_s=%.1f",
+                page_label,
+                model,
+                attempt + 1,
+                max_attempts,
+                status,
+                wait,
+            )
+            _sleep(wait)
+            attempt += 1
+
+
 def _call_openrouter(
     image_bgr: Any,
     page_label: str = "page_1",
@@ -281,11 +447,7 @@ def _call_openrouter(
     logger.info("OpenRouter call | page=%s | model=%s", page_label, model)
 
     url = f"{base_url.rstrip('/')}/chat/completions"
-    resp = requests.post(url, headers=headers, json=payload, timeout=timeout_s)
-    if resp.status_code >= 400:
-        raise RuntimeError(f"OpenRouter HTTP {resp.status_code}: {resp.text[:400]}")
-
-    body = resp.json()
+    body = _post_openrouter(url, headers, payload, timeout_s, page_label)
     raw_content = body["choices"][0]["message"]["content"]
     logger.info(
         "OpenRouter response | page=%s | preview=%.400s", page_label, raw_content
@@ -341,25 +503,34 @@ def _call_openrouter_with_empty_text_retry(
         result = _call_openrouter(image_bgr, page_label=page_label, timeout_s=timeout_s)
     except RuntimeError as exc:
         if _is_no_image_support_error(exc):
-            fallback_model = _empty_text_fallback_model()
-            if fallback_model and fallback_model != primary_model:
-                logger.warning(
-                    "Primary model %s does not support image input; retrying page=%s with fallback model=%s",
-                    primary_model,
-                    page_label,
-                    fallback_model,
-                )
-                fallback_result = _call_openrouter(
-                    image_bgr,
-                    page_label=f"{page_label}_retry",
-                    timeout_s=timeout_s,
-                    model_override=fallback_model,
-                )
-                fallback_result["_fallback_from_model"] = primary_model
-                fallback_result["_fallback_model"] = fallback_model
-                fallback_result["_fallback_reason"] = "primary_model_no_image_support"
-                return fallback_result, True, fallback_model
-        raise
+            reason = "primary_model_no_image_support"
+        elif isinstance(exc, OpenRouterHTTPError) and exc.transient:
+            # Retries do primário esgotados (AR-89): o rate limit costuma ser do
+            # provedor daquele modelo, então outro modelo tem chance de responder.
+            reason = "primary_model_transient_error"
+        else:
+            raise
+        fallback_model = _empty_text_fallback_model()
+        if not fallback_model or fallback_model == primary_model:
+            raise
+        logger.warning(
+            "Primary model %s failed (%s: %s); retrying page=%s with fallback model=%s",
+            primary_model,
+            reason,
+            exc,
+            page_label,
+            fallback_model,
+        )
+        fallback_result = _call_openrouter(
+            image_bgr,
+            page_label=f"{page_label}_retry",
+            timeout_s=timeout_s,
+            model_override=fallback_model,
+        )
+        fallback_result["_fallback_from_model"] = primary_model
+        fallback_result["_fallback_model"] = fallback_model
+        fallback_result["_fallback_reason"] = reason
+        return fallback_result, True, fallback_model
 
     if _extract_ocr_text(result):
         return result, False, primary_model
@@ -373,12 +544,28 @@ def _call_openrouter_with_empty_text_retry(
         page_label,
         fallback_model,
     )
-    fallback_result = _call_openrouter(
-        image_bgr,
-        page_label=f"{page_label}_retry",
-        timeout_s=timeout_s,
-        model_override=fallback_model,
-    )
+    try:
+        fallback_result = _call_openrouter(
+            image_bgr,
+            page_label=f"{page_label}_retry",
+            timeout_s=timeout_s,
+            model_override=fallback_model,
+        )
+    except RuntimeError as exc:
+        # Sem confirmação do segundo modelo, a página não pode ser dada como vazia
+        # (AR-89): fica o resultado do primário, marcado para a completude.
+        logger.warning(
+            "Fallback model %s failed for empty page=%s: %s",
+            fallback_model,
+            page_label,
+            exc,
+        )
+        result["_empty_text_retry"] = {
+            "fallback_model": fallback_model,
+            "fallback_returned_text": False,
+            "fallback_error": str(exc)[:300],
+        }
+        return result, True, primary_model
     if _extract_ocr_text(fallback_result):
         fallback_result["_fallback_from_model"] = primary_model
         fallback_result["_fallback_model"] = fallback_model
@@ -389,6 +576,34 @@ def _call_openrouter_with_empty_text_retry(
         "fallback_returned_text": False,
     }
     return result, True, primary_model
+
+
+def _fallback_error_field(result: dict[str, Any]) -> dict[str, Any]:
+    retry_info = result.get("_empty_text_retry")
+    if isinstance(retry_info, dict) and retry_info.get("fallback_error"):
+        return {"fallback_error": retry_info["fallback_error"]}
+    return {}
+
+
+def _completeness(page_results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Resumo de completude do texto (AR-89).
+
+    Falha: erro na chamada, JSON ilegível, ou página vazia no primário sem
+    confirmação do modelo de fallback (que falhou). Página vazia confirmada pelos
+    dois modelos conta como página em branco, não como falha.
+    """
+    failed = [
+        r["page"]
+        for r in page_results
+        if r.get("error") or r.get("parse_error") or r.get("fallback_error")
+    ]
+    truncated = [r["page"] for r in page_results if r.get("truncated")]
+    return {
+        "complete": not failed and not truncated,
+        "pages_total": len(page_results),
+        "pages_failed": failed,
+        "pages_truncated": truncated,
+    }
 
 
 # ── Engine class ─────────────────────────────────────────────────────────────
@@ -422,8 +637,20 @@ class OpenRouterOCREngine(BaseOCREngine):
                           dispensa a classificação interna do PDF.
                         - filename: str  — nome original do arquivo.
                         - timeout_s: int — timeout HTTP (padrão: 120s).
+                        - deadline_monotonic: float — prazo do pedido em
+                          time.monotonic(); sem ele, agora + OCR_DOCUMENT_BUDGET_SECONDS.
         """
         meta = metadata or {}
+        deadline = meta.get("deadline_monotonic")
+        if not isinstance(deadline, (int, float)):
+            deadline = time.monotonic() + document_budget_seconds()
+        token = _document_deadline.set(float(deadline))
+        try:
+            return self._process(content, meta)
+        finally:
+            _document_deadline.reset(token)
+
+    def _process(self, content: bytes, meta: dict[str, Any]) -> dict[str, Any]:
         filename = str(meta.get("filename", ""))
         timeout_s = int(meta.get("timeout_s", 120))
         doc_type = meta.get("doc_type")
@@ -569,6 +796,7 @@ class OpenRouterOCREngine(BaseOCREngine):
                         "model_used": model_used,
                         "empty_text_retry": retried_empty_text,
                         **({"truncated": True} if result.get("_truncated") else {}),
+                        **_fallback_error_field(result),
                         **(
                             {"parse_error": result.get("raw_output", "")[:200]}
                             if result.get("parse_error")
@@ -600,6 +828,15 @@ class OpenRouterOCREngine(BaseOCREngine):
         else:
             fallback_msg = merged or "OpenRouter did not extract text from image PDF."
 
+        completeness = _completeness(page_results)
+        if not completeness["complete"]:
+            logger.warning(
+                "openrouter_ocr_incomplete pages_total=%d pages_failed=%s pages_truncated=%s",
+                completeness["pages_total"],
+                ",".join(completeness["pages_failed"]) or "-",
+                ",".join(completeness["pages_truncated"]) or "-",
+            )
+
         return {
             "raw_text": merged,
             "raw_text_fallback": fallback_msg,
@@ -615,6 +852,7 @@ class OpenRouterOCREngine(BaseOCREngine):
                 "with_handwritten_text": has_handwritten,
                 "pdf_classification": pdf_class,
                 "pages": page_results,
+                "completeness": completeness,
             },
         }
 
@@ -633,6 +871,16 @@ class OpenRouterOCREngine(BaseOCREngine):
             timeout_s=timeout_s,
         )
         text = _extract_ocr_text(result)
+        completeness = _completeness(
+            [
+                {
+                    "page": "image_1",
+                    **({"truncated": True} if result.get("_truncated") else {}),
+                    **({"parse_error": True} if result.get("parse_error") else {}),
+                    **_fallback_error_field(result),
+                }
+            ]
+        )
         confidence = result.get("confidence_0_1")
         avg_conf = (
             round(confidence * 100, 2) if isinstance(confidence, (int, float)) else None
@@ -659,5 +907,6 @@ class OpenRouterOCREngine(BaseOCREngine):
                 "avg_confidence": avg_conf,
                 "with_handwritten_text": result.get("with_handwritten_text"),
                 "result": result,
+                "completeness": completeness,
             },
         }

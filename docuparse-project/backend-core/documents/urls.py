@@ -27,6 +27,7 @@ from .views import (
     document_reprocess_ocr_view,
     document_retry_step_view,
     document_save_fields_view,
+    document_upload_event_view,
     document_validation_view,
     documents_inbox_view,
     email_settings_view,
@@ -50,6 +51,11 @@ urlpatterns = [
         "events/document-received",
         document_received_event_view,
         name="document-received-event",
+    ),
+    path(
+        "events/document-upload",
+        document_upload_event_view,
+        name="document-upload-event",
     ),
     path("documents/<uuid:document_id>", document_detail_view, name="document-detail"),
     path(

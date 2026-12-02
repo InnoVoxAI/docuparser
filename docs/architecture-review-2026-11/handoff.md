@@ -69,6 +69,15 @@ Prod segue na 0.0.18.** Próximo passo: checar o hml e fazer o smoke das ARs da 
   CronJobs e o worker. Nada no k8s precisou entrar antes.
 - Front: Cloudflare Pages (fora deste pipeline). O usuário publicou o front da 0.0.19.
 
+**Smoke de hml em 2026-12-02 (34ª sessão), parcial.** Passaram os passos 1, 2, 4 e 10: pods e CronJobs na 0.0.19,
+ArgoCD Synced, sem ERROR de startup, upload `synced:201` sem marcador, duplicado 409 sem job novo,
+replay com `errors=0`. Os 3 replays com Error de 30/11 vieram do deploy (`Unknown command`), já
+esperado. Pendentes: o 3 (o daemon de e-mail ainda não roda em hml), o 5 (falta um escaneado de 16+ páginas)
+e o 6 a 9. O usuário vai passar os testes para a equipe de testers, pelo roteiro em Claude Docs
+(https://claude.ai/artifact/AjZ28PWr53fjqaBRPkhBxt). Bug novo, ainda sem AR: o badge "Erro" fica
+preso depois de um retry que deu certo (nota `features/Pendente - badge Erro preso após retry que deu certo`).
+No pod, o `manage.py` roda com `uv run --frozen python manage.py ...`.
+
 ### Roteiro do smoke de hml da 0.0.19 (namespace `docuparser-hml`)
 1. Pods Ready em 0.0.19 sem restart; sync do ArgoCD feito; sem ERROR de startup no com (AR-94)
    e no core.

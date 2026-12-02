@@ -1,6 +1,7 @@
 {
   "permissions": {
     "allow": [
+      "Bash(gh pr merge:*)",
       "Bash(.specify/scripts/bash/check-prerequisites.sh --json --require-tasks --include-tasks)",
       "Bash(node -e \"const p = require\\('/docuparser/docuparse-project/frontend/node_modules/eslint-plugin-react-hooks'\\); console.log\\(Object.keys\\(p\\)\\); console.log\\(Object.keys\\(p.configs||{}\\)\\)\")",
       "Bash(node -e ' *)",

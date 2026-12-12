@@ -52,9 +52,10 @@ export { SettingsRoutes } from './routes'
 export { useSchemasQuery, useLayoutsQuery } from './hooks'
 export { AutoApprovalToggle } from './components/AutoApprovalToggle'
 ```
-Consumido por: `modules/documents` (schemas usados na tela de Validação e o
-checkbox "Aprovação automática" de documentos) e `modules/payments` (o mesmo
-checkbox, para pagamentos) — via barrel, nunca importando um painel interno de
+Consumido por: `modules/documents` (schemas usados na tela de Validação),
+`modules/processes` (schemas no drawer de validação e o checkbox "Aprovação
+automática" de documentos na barra da Visão Geral) e `modules/payments` (o
+mesmo checkbox, para pagamentos) — via barrel, nunca importando um painel interno de
 `settings` diretamente.
 
 ### `modules/admin`

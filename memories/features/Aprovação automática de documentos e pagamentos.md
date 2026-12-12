@@ -13,7 +13,7 @@ tags:
 Sessão de 2026-12-12, branch `dev`, ainda sem commit e sem deploy.
 
 ## O que é
-- [decisão] Um checkbox "Aprovação automática" por tenant (não por documento), na tela de Validação (documentos) e na de Pagamentos. Fica em `ApprovalSettings` (singleton por schema, `documents/models.py`, migration `0022_approval_settings`), com `auto_approve_documents` e `auto_approve_payments`, os dois desligados por padrão
+- [decisão] Um checkbox "Aprovação automática" por tenant (não por documento), o de documentos na barra da Visão Geral de Processos (página inicial, ao lado de "Novo processo"; saiu de `/validation` a pedido do usuário em 2026-12-12) e o de pagamentos na tela de Pagamentos. Fica em `ApprovalSettings` (singleton por schema, `documents/models.py`, migration `0022_approval_settings`), com `auto_approve_documents` e `auto_approve_payments`, os dois desligados por padrão
 - [decisão] Critério: confiança geral da extração (`ExtractionResult.confidence`) ≥ `AUTO_APPROVAL_MIN_CONFIDENCE` = 0.9, fixa no código. O usuário escolheu a confiança geral, e não a menor confiança por campo
 - [cuidado] Essa "confiança geral" é a fração de campos obrigatórios preenchidos (`backend-ocr/domain/llm_extractor.py::_calculate_confidence`), não a certeza do modelo. Um documento com tudo preenchido mas lido errado chega a 100%
 - [decisão] Pagamentos não têm confiança própria: um processo `AUTOMATIC` (sugerido pelo matching) `PENDING` é confirmado quando a nota e todos os boletos já estão aprovados (APPROVED ou adiante, no ERP) e cada um tem confiança ≥ 0.9. Os processos `MANUAL` sempre esperam o operador
@@ -26,7 +26,7 @@ Sessão de 2026-12-12, branch `dev`, ainda sem commit e sem deploy.
 - A extração manual (`document_langextract_view`) não aprova sozinha: o operador está na tela
 - Em sandbox/live o ERP continua pedindo a confirmação do analista: a aprovação automática não envia nada ao Superlógica sozinha
 - API: `GET/PATCH /api/v1/settings/approval`. Ler pede `inbox.view`, mudar pede `documents.validate`. Devolve também `min_confidence`
-- Front: `AutoApprovalToggle` e `useApprovalSettings` em `modules/settings` (exportados pelo barrel), usados em `ValidationRoute` e `PaymentsView`
+- Front: `AutoApprovalToggle` e `useApprovalSettings` em `modules/settings` (exportados pelo barrel), usados em `ProcessOverviewView` (variante `inline`: só o checkbox, explicação como dica e `aria-describedby`) e `PaymentsView` (variante `card`, padrão)
 
 ## Testes
 - Backend: `documents/tests/test_auto_approval.py` (15)

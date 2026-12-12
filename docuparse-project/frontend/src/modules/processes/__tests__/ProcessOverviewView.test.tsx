@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import { server } from '../../../__tests__/mocks/server'
+import { AuthProvider } from '../../auth'
 import { ProcessOverviewView } from '../components/ProcessOverviewView'
 import type { ProcessSummary } from '../types'
 
@@ -66,8 +67,10 @@ function renderView(initialEntry: string | { pathname: string; search?: string; 
     return render(
         <QueryClientProvider client={client}>
             <MemoryRouter initialEntries={[initialEntry]}>
-                <ProcessOverviewView />
-                <Where />
+                <AuthProvider>
+                    <ProcessOverviewView />
+                    <Where />
+                </AuthProvider>
             </MemoryRouter>
         </QueryClientProvider>,
     )
@@ -98,6 +101,30 @@ describe('ProcessOverviewView', () => {
 
         await waitFor(() => expect(screen.queryByText('nota-fiscal.pdf')).not.toBeInTheDocument())
         expect(screen.getByText('boleto-condominio.pdf')).toBeInTheDocument()
+    })
+
+    it('mostra o checkbox "Aprovação automática" na barra e grava a escolha', async () => {
+        localStorage.setItem('access_token', 'tok')
+        const saved: unknown[] = []
+        server.use(
+            http.get(`${OCR}/processes`, () =>
+                HttpResponse.json({ results: ALL, count: 2, page: 1, page_size: 25, total_pages: 1 }),
+            ),
+            http.patch(`${OCR}/settings/approval`, async ({ request }) => {
+                const body = (await request.json()) as Record<string, boolean>
+                saved.push(body)
+                return HttpResponse.json({ auto_approve_documents: true, auto_approve_payments: false, min_confidence: 0.9 })
+            }),
+        )
+        renderView()
+
+        const checkbox = await screen.findByRole('checkbox', { name: 'Aprovação automática' })
+        expect(checkbox).toHaveAccessibleDescription(/pelo menos 90%/)
+        await waitFor(() => expect(checkbox).toBeEnabled())
+        await userEvent.click(checkbox)
+
+        await waitFor(() => expect(checkbox).toBeChecked())
+        expect(saved).toEqual([{ auto_approve_documents: true }])
     })
 
     it('abre já filtrada pelo status do query param `?status=` (link vindo da Estatísticas)', async () => {

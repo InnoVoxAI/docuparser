@@ -29,7 +29,11 @@ from rest_framework.decorators import (
 from rest_framework.parsers import MultiPartParser
 from rest_framework.response import Response
 from users.authentication import DocuparseAuthentication
-from users.permissions import require_any_permission, require_permission
+from users.permissions import (
+    require_any_permission,
+    require_permission,
+    require_permission_by_method,
+)
 
 from .models import (
     SETTINGS_SINGLETON_ID,
@@ -43,6 +47,7 @@ from .models import (
 from .pagination import paginate_queryset
 from .payment_serializers import payment_process_refs
 from .serializers import (
+    ApprovalSettingsSerializer,
     DocumentDetailSerializer,
     DocumentListSerializer,
     EmailSettingsSerializer,
@@ -53,6 +58,10 @@ from .serializers import (
     ValidationDecisionSerializer,
 )
 from .services import field_versioning
+from .services.auto_approval import (
+    auto_confirm_payments_safely,
+    current_approval_settings,
+)
 from .services.document_received import (
     InvalidDocumentUpload,
     ingest_document_received,
@@ -512,6 +521,8 @@ def _validation_decision_body(
     if decision == ValidationDecision.Decision.APPROVED:
         document.transition_to(Document.Status.APPROVED)
         prepare_after_approval(document)
+        # Esta aprovação pode ser a que faltava para um processo de pagamento.
+        auto_confirm_payments_safely(document)
     elif decision == ValidationDecision.Decision.REJECTED:
         document.transition_to(Document.Status.REJECTED)
     else:
@@ -854,6 +865,25 @@ def integration_settings_view(request):
         ]
     )
     return Response(IntegrationSettingsSerializer(config).data)
+
+
+@api_view(["GET", "PATCH"])
+@authentication_classes([DocuparseAuthentication])
+@permission_classes([require_permission_by_method("inbox.view", "documents.validate")])
+def approval_settings_view(request):
+    """Aprovação automática do tenant. Muda quem pode aprovar documentos.
+
+    Vale para os documentos e processos que chegarem depois: ligar a opção não
+    aprova o que já está esperando na fila.
+    """
+    config = current_approval_settings()
+    if request.method == "GET":
+        return Response(ApprovalSettingsSerializer(config).data)
+
+    serializer = ApprovalSettingsSerializer(config, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response(ApprovalSettingsSerializer(config).data)
 
 
 @api_view(["GET", "PATCH"])

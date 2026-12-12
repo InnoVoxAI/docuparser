@@ -86,6 +86,9 @@ export const handlers = [
     // --- Documentos ---
     http.get(`${OCR}/documents`, ({ request }) => HttpResponse.json(paginatedDocuments([], request.url))),
     http.get(`${OCR}/schema-configs`, () => HttpResponse.json([])),
+    http.get(`${OCR}/settings/approval`, () =>
+        HttpResponse.json({ auto_approve_documents: false, auto_approve_payments: false, min_confidence: 0.9 }),
+    ),
     http.get(`${OCR}/layout-configs`, () => HttpResponse.json([])),
     http.get(`${OCR}/documents/:id`, ({ params }) =>
         HttpResponse.json({

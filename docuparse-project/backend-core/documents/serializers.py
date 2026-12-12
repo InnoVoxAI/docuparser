@@ -8,6 +8,8 @@ from docuparse_storage import get_storage
 from rest_framework import serializers
 
 from documents.models import (
+    AUTO_APPROVAL_MIN_CONFIDENCE,
+    ApprovalSettings,
     Document,
     EmailSettings,
     ExtractionFieldVersion,
@@ -370,6 +372,24 @@ class IntegrationSettingsSerializer(serializers.ModelSerializer):
                 {"superlogica_access_token": "Informe os dois tokens juntos."}
             )
         return attrs
+
+
+class ApprovalSettingsSerializer(serializers.ModelSerializer):
+    # Só leitura: o critério é fixo no código, a tela apenas o mostra.
+    min_confidence = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ApprovalSettings
+        fields = [
+            "auto_approve_documents",
+            "auto_approve_payments",
+            "min_confidence",
+            "updated_at",
+        ]
+        read_only_fields = ["updated_at"]
+
+    def get_min_confidence(self, obj: ApprovalSettings) -> float:
+        return AUTO_APPROVAL_MIN_CONFIDENCE
 
 
 class OCRSettingsSerializer(serializers.ModelSerializer):

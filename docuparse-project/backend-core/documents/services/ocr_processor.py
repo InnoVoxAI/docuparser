@@ -15,6 +15,10 @@ from docuparse_storage import document_ocr_raw_text_key, get_storage
 from models.classifier import classify
 
 from documents.models import Document, DocumentStatusChanged, ExtractionResult
+from documents.services.auto_approval import (
+    auto_approve_document_safely,
+    auto_confirm_payments_safely,
+)
 from documents.services.langextract_client import (
     LangExtractClient,
     extraction_metadata,
@@ -368,7 +372,10 @@ def auto_extract_after_ocr(document: Document, *, guard_from=None) -> str | None
         raise
 
     run_classification_safely(document)
+    # Depois da classificação: o pedido ao ERP já sai com condomínio e conta.
+    auto_approve_document_safely(document)
     run_payment_matching_safely(document)
+    auto_confirm_payments_safely(document)
     return None
 
 

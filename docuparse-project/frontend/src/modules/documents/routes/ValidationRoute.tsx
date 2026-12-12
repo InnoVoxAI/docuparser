@@ -1,6 +1,6 @@
 import { useNavigate, useOutletContext } from 'react-router'
 import { PermissionGuard, AcessoNaoAutorizado } from '../../auth'
-import { useSchemasQuery } from '../../settings'
+import { AutoApprovalToggle, useSchemasQuery } from '../../settings'
 import { navPath } from '../../../shared/utils'
 import type { AppOutletContext } from '../../../types'
 import { ValidationView } from '../components/ValidationView'
@@ -18,6 +18,7 @@ export function ValidationRoute() {
     const navigate = useNavigate()
     return (
         <PermissionGuard code="documents.validate" fallback={<AcessoNaoAutorizado />}>
+            <AutoApprovalToggle kind="documents" />
             <ValidationView
                 schemas={schemas}
                 selectedDocument={selectedDocument}

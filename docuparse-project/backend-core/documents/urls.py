@@ -16,6 +16,7 @@ from .payment_views import (
     payment_processes_view,
 )
 from .views import (
+    approval_settings_view,
     classify_text_view,
     diagnostics_view,
     document_delete_view,
@@ -111,6 +112,7 @@ urlpatterns = [
         "settings/integrations", integration_settings_view, name="integration-settings"
     ),
     path("settings/ocr", ocr_settings_view, name="ocr-settings"),
+    path("settings/approval", approval_settings_view, name="approval-settings"),
     path("settings/email", email_settings_view, name="email-settings"),
     path("payment-processes", payment_processes_view, name="payment-processes"),
     path(

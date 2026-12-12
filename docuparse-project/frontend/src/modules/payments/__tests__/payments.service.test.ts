@@ -5,9 +5,11 @@ import {
     createManualProcess,
     decidePaymentProcess,
     fetchCandidates,
+    fetchDocumentPaymentProcesses,
     fetchPaymentProcesses,
     undoManualProcess,
 } from '../services/payments.service'
+import { pickDocumentMatch } from '../hooks'
 import { describeCoverage, describeOrigin, formatCnpj, formatMoney, selectionWarnings } from '../utils'
 import type { PaymentDocument } from '../schemas/payments'
 import { boletoDoc, invoiceDoc, process } from './fixtures'
@@ -15,6 +17,35 @@ import { boletoDoc, invoiceDoc, process } from './fixtures'
 const OCR = '/api/ocr'
 
 describe('payments.service', () => {
+    it('busca os agrupamentos de um documento sem os rejeitados', async () => {
+        let query = ''
+        server.use(
+            http.get(`${OCR}/payment-processes`, ({ request }) => {
+                query = new URL(request.url).search
+                return HttpResponse.json({
+                    results: [process({ id: 'r', status: 'REJECTED' }), process({ id: 'p' })],
+                    count: 2,
+                    page: 1,
+                    page_size: 10,
+                    total_pages: 1,
+                })
+            }),
+        )
+
+        const processes = await fetchDocumentPaymentProcesses('b1')
+
+        expect(query).toContain('document_id=b1')
+        expect(processes.map((item) => item.id)).toEqual(['p'])
+    })
+
+    it('o match do documento é o confirmado, senão o pendente', () => {
+        const pending = process({ id: 'p', status: 'PENDING' })
+        const confirmed = process({ id: 'c', status: 'CONFIRMED' })
+        expect(pickDocumentMatch([pending, confirmed])?.id).toBe('c')
+        expect(pickDocumentMatch([pending])?.id).toBe('p')
+        expect(pickDocumentMatch([])).toBeNull()
+    })
+
     it('pede uma página de processos de um status e valida o formato', async () => {
         let query = ''
         server.use(

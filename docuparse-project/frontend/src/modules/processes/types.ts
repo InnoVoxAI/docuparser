@@ -151,6 +151,14 @@ export interface StepErpCheck {
     errors: { code: string }[]
 }
 
+/** O agrupamento de pagamento do documento (nota fiscal e boletos), só com o que a
+ * caixa "Match de pagamento" lê. Vem de `/payment-processes?document_id=`. */
+export interface PaymentMatch {
+    status: 'PENDING' | 'CONFIRMED' | 'REJECTED'
+    invoice: { id: string; original_filename: string }
+    boletos: { id: string }[]
+}
+
 export interface ProcessPipeline {
     document_id: string
     original_filename: string

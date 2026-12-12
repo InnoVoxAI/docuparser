@@ -22,6 +22,17 @@ export async function fetchPaymentProcesses(status: ProcessStatus, page: number)
     return paymentProcessPageSchema.parse(response.data)
 }
 
+/**
+ * Agrupamentos de que o documento participa (como nota ou como boleto). Os rejeitados
+ * ficam de fora: não são associação, só um par que o operador descartou.
+ */
+export async function fetchDocumentPaymentProcesses(documentId: string): Promise<PaymentProcess[]> {
+    const response = await api.get<unknown>('/payment-processes', {
+        params: { document_id: documentId, page_size: PAGE_SIZE },
+    })
+    return paymentProcessPageSchema.parse(response.data).results.filter((process) => process.status !== 'REJECTED')
+}
+
 /** Confirmar ou rejeitar o agrupamento. O backend registra quem decidiu e quando. */
 export async function decidePaymentProcess(processId: string, decision: Decision): Promise<PaymentProcess> {
     const response = await api.post<unknown>(`/payment-processes/${processId}/${decision}`)

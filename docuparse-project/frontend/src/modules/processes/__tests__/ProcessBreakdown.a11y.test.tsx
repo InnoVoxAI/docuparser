@@ -150,3 +150,54 @@ describe('ProcessBreakdown - caixa Classificação', () => {
         expect(screen.queryByRole('button', { name: /Classificação/ })).not.toBeInTheDocument()
     })
 })
+
+describe('ProcessBreakdown - caixa Match de pagamento', () => {
+    const ingested = () => pipeline({ ocr: 'OK', extraction: 'OK' })
+
+    it('com match vira botão que abre os documentos', async () => {
+        const onOpenMatch = vi.fn()
+        const { container } = render(
+            <ProcessBreakdown
+                pipeline={ingested()}
+                match={{
+                    status: 'CONFIRMED',
+                    invoice: { id: 'd1', original_filename: 'doc.pdf' },
+                    boletos: [{ id: 'b1' }],
+                }}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={vi.fn()}
+                onOpenMatch={onOpenMatch}
+            />,
+        )
+        const button = await screen.findByRole('button', { name: /Match de pagamento/ })
+        expect(button).toHaveTextContent('Processo confirmado')
+        expect(button).toHaveTextContent('Ver documentos')
+        button.click()
+        expect(onOpenMatch).toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('com erro na Classificação não é clicável, mesmo com match', async () => {
+        const data = pipeline({ ocr: 'OK', extraction: 'OK', validation_decision: 'OK', classification: 'ERROR' })
+        render(
+            <ProcessBreakdown
+                pipeline={data}
+                match={{
+                    status: 'CONFIRMED',
+                    invoice: { id: 'd1', original_filename: 'doc.pdf' },
+                    boletos: [{ id: 'b1' }],
+                }}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={vi.fn()}
+            />,
+        )
+        expect(await screen.findByLabelText('Match de pagamento: Aguardando')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Match de pagamento/ })).not.toBeInTheDocument()
+    })
+
+    it('sem match fica carregando e não é clicável', async () => {
+        render(<ProcessBreakdown pipeline={ingested()} match={null} onOpenLogs={vi.fn()} onOpenValidation={vi.fn()} />)
+        expect(await screen.findByLabelText('Match de pagamento: Em andamento')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Match de pagamento/ })).not.toBeInTheDocument()
+    })
+})

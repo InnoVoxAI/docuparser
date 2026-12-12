@@ -1,14 +1,15 @@
-import type { ProcessPipeline, ProcessStep, StepKey } from './types'
+import type { PaymentMatch, ProcessPipeline, ProcessStep, StepKey } from './types'
 
-export type BoxState = 'pending' | 'current' | 'done' | 'error' | 'rejected' | 'skipped'
+export type BoxState = 'pending' | 'current' | 'done' | 'error' | 'rejected' | 'skipped' | 'attention'
 
 export interface BoxModel {
-    key: 'queue' | 'ingestion' | 'validation' | 'classification'
+    key: 'queue' | 'ingestion' | 'validation' | 'classification' | 'payment_match'
     label: string
     state: BoxState
-    /** Caixa clicável? "Ingestão" em erro ou sem extração, "Validação" aguardando ação
-     * e "Classificação" com pendências (volta à Validação para corrigir). */
-    action: 'logs' | 'validate' | null
+    /** Caixa clicável? "Ingestão" em erro ou sem extração, "Validação" aguardando ação,
+     * "Classificação" com pendências (volta à Validação para corrigir) e "Match de
+     * pagamento" com match (abre a nota e os boletos lado a lado). */
+    action: 'logs' | 'validate' | 'match' | null
     hint: string
     /** Substitui o texto padrão do estado (ex.: "Dados conferidos"). */
     stateText?: string
@@ -79,9 +80,70 @@ export function classificationBox(classification: ProcessStep | undefined, valid
     }
 }
 
-/** Traduz os steps técnicos do pipeline nas 4 caixas de negócio da Visão Geral:
- * Em fila → Ingestão → Validação → Classificação. */
-export function deriveBoxes(pipeline: ProcessPipeline): BoxModel[] {
+/**
+ * Caixa "Match de pagamento": se o documento já está num agrupamento de nota fiscal e
+ * boletos. O casamento roda logo depois da extração; sem match, a caixa fica em
+ * andamento (o par pode chegar depois). Com erro na Classificação a caixa não anda,
+ * nem com match: o documento precisa ser corrigido antes. `match` é `undefined`
+ * enquanto a consulta carrega e `null` sem match.
+ */
+export function paymentMatchBox(
+    documentId: string,
+    match: PaymentMatch | null | undefined,
+    {
+        ingestionDone,
+        rejected,
+        classificationError = false,
+    }: { ingestionDone: boolean; rejected: boolean; classificationError?: boolean },
+): BoxModel {
+    const base = { key: 'payment_match' as const, label: 'Match de pagamento' }
+    if (classificationError) {
+        return {
+            ...base,
+            state: 'pending',
+            action: null,
+            hint: 'A classificação tem erro. Corrija o documento antes do match de pagamento.',
+        }
+    }
+    if (match && match.status !== 'REJECTED') {
+        const confirmed = match.status === 'CONFIRMED'
+        const isInvoice = match.invoice.id === documentId
+        const boletos = match.boletos.length
+        const pair = isInvoice
+            ? `Nota fiscal associada a ${boletos} ${boletos === 1 ? 'boleto' : 'boletos'}`
+            : `Boleto associado à nota fiscal ${match.invoice.original_filename}`
+        return {
+            ...base,
+            state: confirmed ? 'done' : 'attention',
+            action: 'match',
+            stateText: confirmed ? 'Processo confirmado' : 'Aguardando confirmação',
+            actionText: 'Ver documentos',
+            hint: confirmed
+                ? `${pair}, num processo de pagamento confirmado. Clique para ver os documentos.`
+                : `${pair}. O agrupamento espera confirmação em Pagamentos. Clique para ver os documentos.`,
+        }
+    }
+    if (rejected) {
+        return {
+            ...base,
+            state: 'pending',
+            action: null,
+            hint: 'Documento rejeitado na validação não entra no casamento de pagamentos.',
+        }
+    }
+    return {
+        ...base,
+        state: ingestionDone ? 'current' : 'pending',
+        action: null,
+        hint: ingestionDone
+            ? 'Nenhuma nota fiscal ou boleto associado a este documento ainda.'
+            : 'Associação entre nota fiscal e boletos, depois da ingestão.',
+    }
+}
+
+/** Traduz os steps técnicos do pipeline nas 5 caixas de negócio da Visão Geral:
+ * Em fila → Ingestão → Validação → Classificação → Match de pagamento. */
+export function deriveBoxes(pipeline: ProcessPipeline, match?: PaymentMatch | null): BoxModel[] {
     const byKey = stepByKey(pipeline.steps)
     const ocr = byKey.ocr
     const extraction = byKey.extraction
@@ -139,5 +201,15 @@ export function deriveBoxes(pipeline: ProcessPipeline): BoxModel[] {
                   : 'Conferência humana dos dados extraídos.',
     }
 
-    return [queue, ingestion, validationBox, classificationBox(byKey.classification, validation?.status === 'OK')]
+    return [
+        queue,
+        ingestion,
+        validationBox,
+        classificationBox(byKey.classification, validation?.status === 'OK'),
+        paymentMatchBox(pipeline.document_id, match, {
+            ingestionDone,
+            rejected: validation?.status === 'REJECTED',
+            classificationError: byKey.classification?.status === 'ERROR',
+        }),
+    ]
 }

@@ -211,9 +211,18 @@ describe('Revisão da classificação', () => {
         await waitFor(() => expect(screen.queryByText('Classificação contábil')).not.toBeInTheDocument())
     })
 
-    it('depois da decisão, mostra a conta mas não deixa alterar', async () => {
+    it('aprovado e ainda não enviado ao ERP continua corrigível', async () => {
         useAccounts()
-        renderReview(buildDoc({ status: 'APPROVED' }))
+        renderReview(buildDoc({ status: 'APPROVED', erp: { can_correct: true } }))
+
+        expect(await screen.findByText('2.1.01 · Água')).toBeInTheDocument()
+        expect(await screen.findByRole('button', { name: 'Alterar conta' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Alterar condomínio' })).toBeInTheDocument()
+    })
+
+    it('rejeitado ou já enviado ao ERP mostra a conta mas não deixa alterar', async () => {
+        useAccounts()
+        renderReview(buildDoc({ status: 'ERP_SENT', erp: { can_correct: false } }))
 
         expect(await screen.findByText('2.1.01 · Água')).toBeInTheDocument()
         expect(screen.getByText(/não pode mais ser alterada/)).toBeInTheDocument()

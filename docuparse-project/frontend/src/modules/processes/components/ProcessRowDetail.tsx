@@ -16,9 +16,10 @@ export function ProcessRowDetail({ documentId }: { documentId: string }) {
     const { data, loading, error } = useProcessPipelineQuery(documentId)
     const [open, setOpen] = useState<OpenPanel>(null)
 
+    const refreshProcesses = () => queryClient.invalidateQueries({ queryKey: processKeys.all })
     const handleValidated = async () => {
         setOpen(null)
-        await queryClient.invalidateQueries({ queryKey: processKeys.all })
+        await refreshProcesses()
     }
 
     return (
@@ -35,7 +36,12 @@ export function ProcessRowDetail({ documentId }: { documentId: string }) {
 
             {open === 'logs' && data ? <IngestionLogsModal pipeline={data} onClose={() => setOpen(null)} /> : null}
             {open === 'validation' ? (
-                <ValidationDrawer documentId={documentId} onClose={() => setOpen(null)} onValidated={handleValidated} />
+                <ValidationDrawer
+                    documentId={documentId}
+                    onClose={() => setOpen(null)}
+                    onValidated={handleValidated}
+                    onCorrected={refreshProcesses}
+                />
             ) : null}
         </div>
     )

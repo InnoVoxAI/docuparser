@@ -206,6 +206,18 @@ export const handlers = [
         }),
     ),
 
+    // --- Conferência local contra o Superlógica: por padrão o documento não gera despesa ---
+    http.get(`${OCR}/documents/:id/erp/check`, ({ params }) =>
+        HttpResponse.json({
+            document_id: String(params.id),
+            kind: null,
+            status: 'not_applicable',
+            errors: [],
+            summary: null,
+            can_correct: true,
+        }),
+    ),
+
     // --- Importação do Superlógica: por padrão nada pendente ---
     http.get(`${OCR}/import/overview`, () =>
         HttpResponse.json({

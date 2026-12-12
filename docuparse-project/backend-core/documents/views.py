@@ -58,7 +58,11 @@ from .services.document_received import (
     ingest_document_received,
     ingest_document_upload,
 )
-from .services.erp_flow import erp_states_for, prepare_after_approval
+from .services.erp_flow import (
+    corrections_allowed,
+    erp_states_for,
+    prepare_after_approval,
+)
 from .services.event_consumers import DuplicateDocumentError
 from .services.langextract_client import LangExtractClient, extraction_metadata
 from .services.ocr_client import OCRClient
@@ -619,6 +623,15 @@ def document_save_fields_view(request, document_id):
     document = get_object_or_404(
         Document.objects.select_related("extraction_result"), id=document_id
     )
+    # Mesma trava da conta e do condomínio: rejeitado ou já no ERP não muda mais.
+    if not corrections_allowed(document):
+        return Response(
+            {
+                "detail": "O documento já foi rejeitado ou enviado ao ERP e não aceita mais alterações de campos.",
+                "code": "document_locked",
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
 
     incoming_fields = request.data.get("fields")
     if not isinstance(incoming_fields, list):

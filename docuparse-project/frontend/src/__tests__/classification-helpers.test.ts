@@ -33,11 +33,17 @@ describe('classification helpers', () => {
         expect(accountLabel({ code: '2.1.01', name: 'Água' })).toBe('2.1.01 · Água')
     })
 
-    it('trava a edição depois da decisão', () => {
-        expect(isClassificationLocked('VALIDATION_PENDING')).toBe(false)
-        expect(isClassificationLocked('EXTRACTION_COMPLETED')).toBe(false)
-        for (const status of ['APPROVED', 'REJECTED', 'ERP_SENT', 'ERP_FAILED'] as const) {
-            expect(isClassificationLocked(status)).toBe(true)
+    it('segue o backend: aprovado e ainda não enviado continua corrigível', () => {
+        expect(isClassificationLocked({ status: 'APPROVED', erp: { can_correct: true } })).toBe(false)
+        expect(isClassificationLocked({ status: 'ERP_FAILED', erp: { can_correct: true } })).toBe(false)
+        expect(isClassificationLocked({ status: 'ERP_FAILED', erp: { can_correct: false } })).toBe(true)
+    })
+
+    it('sem o dado do backend, trava só rejeitado ou já no ERP', () => {
+        expect(isClassificationLocked({ status: 'VALIDATION_PENDING' })).toBe(false)
+        expect(isClassificationLocked({ status: 'APPROVED' })).toBe(false)
+        for (const status of ['REJECTED', 'ERP_INTEGRATION_REQUESTED', 'ERP_SENT'] as const) {
+            expect(isClassificationLocked({ status })).toBe(true)
         }
     })
 

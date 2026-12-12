@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../../__tests__/mocks/server'
-import { confirmErpSend, fetchErpDetail, retryErpSend } from '../services/erp.service'
+import { confirmErpSend, fetchErpCheck, fetchErpDetail, retryErpSend } from '../services/erp.service'
 
 const OCR = '/api/ocr'
 
@@ -51,5 +51,39 @@ describe('erp.service', () => {
     it('recusa uma resposta fora do contrato em vez de mostrar dado quebrado', async () => {
         server.use(http.get(`${OCR}/documents/d1/erp`, () => HttpResponse.json({ ...valid, state: 'inventado' })))
         await expect(fetchErpDetail('d1')).rejects.toThrow()
+    })
+})
+
+describe('fetchErpCheck', () => {
+    it('lê a conferência com onde corrigir cada problema', async () => {
+        server.use(
+            http.get(`${OCR}/documents/d1/erp/check`, () =>
+                HttpResponse.json({
+                    document_id: 'd1',
+                    kind: 'boleto',
+                    status: 'non_compliant',
+                    errors: [
+                        {
+                            code: 'due_date_missing',
+                            message: 'O boleto está sem data de vencimento.',
+                            fix: 'fields',
+                            fields: ['data_vencimento'],
+                            document_id: 'd1',
+                            related_document_ids: [],
+                        },
+                    ],
+                    summary: null,
+                    can_correct: true,
+                }),
+            ),
+        )
+        const check = await fetchErpCheck('d1')
+        expect(check.status).toBe('non_compliant')
+        expect(check.errors[0].fields).toEqual(['data_vencimento'])
+    })
+
+    it('recusa uma resposta fora do contrato', async () => {
+        server.use(http.get(`${OCR}/documents/d1/erp/check`, () => HttpResponse.json({ status: 'talvez' })))
+        await expect(fetchErpCheck('d1')).rejects.toThrow()
     })
 })

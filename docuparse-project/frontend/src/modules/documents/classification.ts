@@ -2,17 +2,23 @@ import { asApiError, readError } from '../../shared/utils'
 import type { DocumentClassification, DocumentStatus } from './types'
 import type { AccountSuggestion, LedgerAccount } from './schemas/classification'
 
-/** Depois da decisão o documento segue para o ERP e a classificação não muda (espelha o backend). */
-const LOCKED_STATUSES: readonly DocumentStatus[] = [
-    'APPROVED',
-    'REJECTED',
-    'ERP_INTEGRATION_REQUESTED',
-    'ERP_SENT',
-    'ERP_FAILED',
-]
+/** Sem o `erp.can_correct` do backend: rejeitado ou já no ERP não muda mais. */
+const LOCKED_STATUSES: readonly DocumentStatus[] = ['REJECTED', 'ERP_INTEGRATION_REQUESTED', 'ERP_SENT']
 
-export function isClassificationLocked(status: DocumentStatus): boolean {
-    return LOCKED_STATUSES.includes(status)
+function canCorrectFromErp(erp: unknown): boolean | undefined {
+    if (erp && typeof erp === 'object' && 'can_correct' in erp && typeof erp.can_correct === 'boolean') {
+        return erp.can_correct
+    }
+    return undefined
+}
+
+/**
+ * Condomínio e conta travados? O backend decide (`erp.can_correct`): aprovado e ainda
+ * não enviado ao ERP continua corrigível; rejeitado, em envio ou enviado, não.
+ */
+export function isClassificationLocked(document: { status: DocumentStatus; erp?: unknown }): boolean {
+    const canCorrect = canCorrectFromErp(document.erp)
+    return canCorrect === undefined ? LOCKED_STATUSES.includes(document.status) : !canCorrect
 }
 
 /** Contas que recebem documentos: ativas e sem filhas (analíticas), em ordem de código. */

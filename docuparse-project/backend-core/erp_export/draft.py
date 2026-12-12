@@ -29,9 +29,21 @@ from documents.services.payment_matching import (
     parse_amount,
 )
 
-from erp_export.errors import DraftInvalid, ExportError
+from erp_export.errors import (
+    FIX_CONDOMINIUM,
+    FIX_ERP_LINK,
+    FIX_FIELDS,
+    FIX_LEDGER_ACCOUNT,
+    FIX_NONE,
+    FIX_PAYMENT_PROCESS,
+    DraftInvalid,
+    ExportError,
+)
 
 ERP_SOURCE = "superlogica"
+INVOICE_TAX_ID_FIELDS = ("cnpj_fornecedor", "cpf_fornecedor")
+BOLETO_TAX_ID_FIELDS = ("cnpj_cpf_beneficiario",)
+DUE_DATE_FIELD = "data_vencimento"
 _ONE_CENT = Decimal("0.01")
 
 
@@ -138,6 +150,8 @@ def _check_condominium(
             ExportError(
                 "condominium_missing",
                 "O condomínio do documento não foi identificado.",
+                fix=FIX_CONDOMINIUM,
+                document_id=str(document.id),
             )
         )
         return "", ""
@@ -147,6 +161,8 @@ def _check_condominium(
                 "condominium_not_linked",
                 f"O condomínio {condominium.name} não está ligado ao Superlógica. "
                 "Importe os cadastros do Superlógica e confirme a ligação.",
+                fix=FIX_ERP_LINK,
+                document_id=str(document.id),
             )
         )
         return "", condominium.name
@@ -161,7 +177,10 @@ def _check_account(
     except ObjectDoesNotExist:
         errors.append(
             ExportError(
-                "account_missing", "O documento ainda não tem conta classificada."
+                "account_missing",
+                "O documento ainda não tem conta classificada.",
+                fix=FIX_LEDGER_ACCOUNT,
+                document_id=str(document.id),
             )
         )
         return "", "", ""
@@ -176,6 +195,8 @@ def _check_account(
             ExportError(
                 "account_outside_chart",
                 f"A conta {account.code} não pertence ao plano de contas do condomínio.",
+                fix=FIX_LEDGER_ACCOUNT,
+                document_id=str(document.id),
             )
         )
     chart = account.chart
@@ -184,26 +205,32 @@ def _check_account(
             ExportError(
                 "account_not_linked",
                 f"O plano de contas da conta {account.code} não está ligado ao Superlógica.",
+                fix=FIX_ERP_LINK,
+                document_id=str(document.id),
             )
         )
     return chart.external_id, account.code, account.name
 
 
 def _supplier(
-    fields: dict[str, Any], kind: str, errors: list[ExportError]
+    document: Document, fields: dict[str, Any], kind: str, errors: list[ExportError]
 ) -> tuple[str, str]:
     if kind == "invoice":
-        raw = fields.get("cnpj_fornecedor") or fields.get("cpf_fornecedor")
+        names = INVOICE_TAX_ID_FIELDS
         name = _text(fields.get("fornecedor_nome"))
     else:
-        raw = fields.get("cnpj_cpf_beneficiario")
+        names = BOLETO_TAX_ID_FIELDS
         name = _text(fields.get("beneficiario_nome"))
+    raw = next((fields.get(n) for n in names if fields.get(n)), None)
     tax_id = normalize_tax_id(_text(raw))
     if not is_valid_tax_id(tax_id):
         errors.append(
             ExportError(
                 "supplier_tax_id_invalid",
                 "O CNPJ ou CPF do fornecedor está ausente ou é inválido.",
+                fix=FIX_FIELDS,
+                fields=names,
+                document_id=str(document.id),
             )
         )
         return "", name
@@ -215,15 +242,27 @@ def _boleto_installment(
 ) -> Installment | None:
     fields = document_fields(boleto)
     amount = _first_amount(fields, BOLETO_AMOUNT_FIELDS)
-    due = parse_date(fields.get("data_vencimento"))
+    due = parse_date(fields.get(DUE_DATE_FIELD))
     label = boleto.original_filename or str(boleto.id)
     if amount is None:
         errors.append(
-            ExportError("amount_missing", f"O boleto {label} está sem valor.")
+            ExportError(
+                "amount_missing",
+                f"O boleto {label} está sem valor.",
+                fix=FIX_FIELDS,
+                fields=BOLETO_AMOUNT_FIELDS,
+                document_id=str(boleto.id),
+            )
         )
     if due is None:
         errors.append(
-            ExportError("due_date_missing", f"O boleto {label} está sem vencimento.")
+            ExportError(
+                "due_date_missing",
+                f"O boleto {label} está sem vencimento.",
+                fix=FIX_FIELDS,
+                fields=(DUE_DATE_FIELD,),
+                document_id=str(boleto.id),
+            )
         )
     if amount is None or due is None:
         return None
@@ -238,10 +277,16 @@ def _installments(
     errors: list[ExportError],
 ) -> list[Installment]:
     if kind == "boleto":
-        due = parse_date(fields.get("data_vencimento"))
+        due = parse_date(fields.get(DUE_DATE_FIELD))
         if due is None:
             errors.append(
-                ExportError("due_date_missing", "O boleto está sem data de vencimento.")
+                ExportError(
+                    "due_date_missing",
+                    "O boleto está sem data de vencimento.",
+                    fix=FIX_FIELDS,
+                    fields=(DUE_DATE_FIELD,),
+                    document_id=str(document.id),
+                )
             )
             return []
         return [Installment(amount, due)] if amount is not None else []
@@ -260,6 +305,8 @@ def _installments(
                 "due_date_missing",
                 "A nota fiscal não traz vencimento. Confirme o processo de pagamento "
                 "com o boleto antes de enviar ao ERP.",
+                fix=FIX_PAYMENT_PROCESS,
+                document_id=str(document.id),
             )
         )
         return []
@@ -275,6 +322,10 @@ def _installments(
                 ExportError(
                     "amounts_diverge",
                     f"A soma dos boletos ({total:.2f}) é diferente do valor da nota ({amount:.2f}).",
+                    fix=FIX_FIELDS,
+                    fields=INVOICE_AMOUNT_FIELDS,
+                    document_id=str(document.id),
+                    related_document_ids=tuple(str(b.id) for b in boletos),
                 )
             )
     return sorted(installments, key=lambda i: i.due_date)
@@ -289,6 +340,8 @@ def build_draft(document: Document) -> ExpenseDraft:
                 ExportError(
                     "document_not_supported",
                     "Só nota fiscal e boleto geram despesa no ERP.",
+                    fix=FIX_NONE,
+                    document_id=str(document.id),
                 )
             ]
         )
@@ -304,6 +357,8 @@ def build_draft(document: Document) -> ExpenseDraft:
                     "covered_by_invoice",
                     "Este boleto faz parte de um processo de pagamento. "
                     "A despesa é lançada pela nota fiscal.",
+                    fix=FIX_NONE,
+                    document_id=str(document.id),
                 )
             ]
         )
@@ -312,12 +367,20 @@ def build_draft(document: Document) -> ExpenseDraft:
     fields = document_fields(document)
     condominium_id, condominium_name = _check_condominium(document, errors)
     chart_id, account_code, account_name = _check_account(document, errors)
-    tax_id, supplier_name = _supplier(fields, kind, errors)
+    tax_id, supplier_name = _supplier(document, fields, kind, errors)
 
     amount_fields = INVOICE_AMOUNT_FIELDS if kind == "invoice" else BOLETO_AMOUNT_FIELDS
     amount = _first_amount(fields, amount_fields)
     if amount is None:
-        errors.append(ExportError("amount_missing", "O documento está sem valor."))
+        errors.append(
+            ExportError(
+                "amount_missing",
+                "O documento está sem valor.",
+                fix=FIX_FIELDS,
+                fields=amount_fields,
+                document_id=str(document.id),
+            )
+        )
 
     installments = _installments(document, kind, fields, amount, errors)
     if errors:

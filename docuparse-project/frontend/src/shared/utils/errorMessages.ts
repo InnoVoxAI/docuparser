@@ -59,3 +59,49 @@ export function describeStepError(errorType: string | null, errorMessage: string
     const rule = STEP_ERROR_RULES.find(({ test }) => test.test(text))
     return rule ? rule.message : 'A etapa falhou. Veja os detalhes técnicos abaixo.'
 }
+
+/** Códigos de erro da API que a tela traduz (o `detail` do backend fica de fallback). */
+const API_CODE_MESSAGES: Record<string, string> = {
+    document_locked: 'O documento já foi rejeitado ou enviado ao ERP e não aceita mais alterações.',
+}
+
+export function describeApiCode(code: string): string {
+    return API_CODE_MESSAGES[code] ?? 'Algo deu errado. Tente novamente.'
+}
+
+/**
+ * Conferência local contra o Superlógica (GET /documents/:id/erp/check): o que o
+ * analista precisa corrigir para cada código. O texto do backend (com o nome do
+ * boleto ou os valores) aparece como detalhe. Nenhuma mensagem promete que o ERP
+ * vai aceitar: fornecedor e duplicidade só ele confere no envio.
+ */
+const ERP_CHECK_MESSAGES: Record<string, string> = {
+    condominium_missing: 'Defina o condomínio do documento.',
+    condominium_not_linked:
+        'O condomínio não está ligado ao Superlógica. Importe os cadastros do Superlógica e confirme a ligação; não é um campo do documento.',
+    account_not_linked:
+        'O plano de contas não está ligado ao Superlógica. Importe os cadastros do Superlógica; não é um campo do documento.',
+    account_missing: 'Escolha a conta do plano de contas em Classificação contábil.',
+    account_outside_chart: 'A conta escolhida não é do plano de contas do condomínio. Escolha outra conta.',
+    supplier_tax_id_invalid: 'O CNPJ ou CPF do fornecedor está ausente ou é inválido. Corrija o campo destacado.',
+    amount_missing: 'O valor está ausente. Preencha o campo de valor destacado.',
+    due_date_missing: 'A data de vencimento está ausente. Preencha o vencimento.',
+    'due_date_missing.payment_process':
+        'A nota fiscal não traz vencimento. Confirme o processo de pagamento da nota com o boleto, em Pagamentos.',
+    amounts_diverge: 'A soma dos boletos é diferente do valor da nota. Corrija o valor da nota ou os boletos.',
+    document_not_supported: 'Só nota fiscal e boleto geram despesa no ERP.',
+    covered_by_invoice: 'Este boleto faz parte de um processo de pagamento: a despesa é lançada pela nota fiscal.',
+}
+
+export interface ErpCheckIssueRef {
+    code: string
+    fix?: string
+}
+
+export function describeErpCheckIssue({ code, fix }: ErpCheckIssueRef): string {
+    return (
+        ERP_CHECK_MESSAGES[`${code}.${fix ?? ''}`] ??
+        ERP_CHECK_MESSAGES[code] ??
+        'Há um dado que o Superlógica exige e que não confere. Revise o documento.'
+    )
+}

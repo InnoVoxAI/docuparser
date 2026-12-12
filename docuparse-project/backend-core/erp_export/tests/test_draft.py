@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from accounting.models import ChartOfAccounts, LedgerAccount
 from django.test import TestCase
 from documents.models import PaymentProcess
 
@@ -258,3 +259,185 @@ class FingerprintTests(TestCase):
         document.extraction_result.fields = fields
         document.extraction_result.save()
         assert build_draft(document).fingerprint() != before
+
+
+def only(invalid: DraftInvalid, code: str):
+    found = [error for error in invalid.errors if error.code == code]
+    assert len(found) == 1, codes(invalid)
+    return found[0]
+
+
+def raised_by(document) -> DraftInvalid:
+    with pytest.raises(DraftInvalid) as raised:
+        build_draft(document)
+    return raised.value
+
+
+class ErrorLocationTests(TestCase):
+    """Cada erro diz o que corrigir, em qual campo e em qual documento."""
+
+    def setUp(self):
+        make_tenant("tenant-draft-location")
+        self.world = make_world()
+
+    def assert_location(self, error, *, fix, fields=(), document):
+        assert error.fix == fix
+        assert error.fields == tuple(fields)
+        assert error.document_id == str(document.id)
+
+    def test_condominium_missing_points_to_the_condominium(self):
+        document = make_document(self.world, boleto_fields())
+        document.condominium = None
+        document.save()
+        error = only(raised_by(document), "condominium_missing")
+        self.assert_location(error, fix="condominium", document=document)
+
+    def test_condominium_not_linked_points_to_the_registry_link(self):
+        condominium = self.world["condominium"]
+        condominium.external_source, condominium.external_id = "", ""
+        condominium.save()
+        document = make_document(self.world, boleto_fields())
+        error = only(raised_by(document), "condominium_not_linked")
+        self.assert_location(error, fix="erp_link", document=document)
+
+    def test_account_not_linked_points_to_the_registry_link(self):
+        self.world["chart"].external_id = ""
+        self.world["chart"].save()
+        document = make_document(self.world, boleto_fields())
+        error = only(raised_by(document), "account_not_linked")
+        self.assert_location(error, fix="erp_link", document=document)
+
+    def test_account_missing_and_outside_chart_point_to_the_ledger_account(self):
+        missing = make_document(self.world, boleto_fields(), classified=False)
+        self.assert_location(
+            only(raised_by(missing), "account_missing"),
+            fix="ledger_account",
+            document=missing,
+        )
+        other_chart = ChartOfAccounts.objects.create(name="Outro", external_id="88")
+        other = LedgerAccount.objects.create(chart=other_chart, code="9.9", name="X")
+        outside = make_document(self.world, boleto_fields())
+        outside.classification.ledger_account = other
+        outside.classification.save()
+        self.assert_location(
+            only(raised_by(outside), "account_outside_chart"),
+            fix="ledger_account",
+            document=outside,
+        )
+
+    def test_invalid_supplier_tax_id_names_the_fields_of_each_kind(self):
+        invoice = make_document(self.world, invoice_fields(cnpj_fornecedor="111"))
+        confirmed_process(invoice, make_document(self.world, boleto_fields()))
+        self.assert_location(
+            only(raised_by(invoice), "supplier_tax_id_invalid"),
+            fix="fields",
+            fields=("cnpj_fornecedor", "cpf_fornecedor"),
+            document=invoice,
+        )
+        boleto = make_document(self.world, boleto_fields(cnpj_cpf_beneficiario=""))
+        self.assert_location(
+            only(raised_by(boleto), "supplier_tax_id_invalid"),
+            fix="fields",
+            fields=("cnpj_cpf_beneficiario",),
+            document=boleto,
+        )
+
+    def test_a_valid_cpf_in_the_second_invoice_field_is_accepted(self):
+        invoice = make_document(
+            self.world,
+            invoice_fields(cnpj_fornecedor="", cpf_fornecedor="52998224725"),
+        )
+        confirmed_process(invoice, make_document(self.world, boleto_fields()))
+        assert build_draft(invoice).supplier_tax_id == "52998224725"
+
+    def test_amount_missing_names_the_amount_fields_of_each_kind(self):
+        invoice = make_document(self.world, invoice_fields(valor_nota=""))
+        confirmed_process(invoice, make_document(self.world, boleto_fields()))
+        self.assert_location(
+            only(raised_by(invoice), "amount_missing"),
+            fix="fields",
+            fields=("valor_nota",),
+            document=invoice,
+        )
+        boleto = make_document(self.world, boleto_fields(valor_boleto=""))
+        self.assert_location(
+            only(raised_by(boleto), "amount_missing"),
+            fix="fields",
+            fields=("valor_boleto", "valor_documento"),
+            document=boleto,
+        )
+
+    def test_errors_of_a_linked_boleto_point_to_the_boleto_not_the_invoice(self):
+        invoice = make_document(self.world, invoice_fields())
+        boleto = make_document(
+            self.world, boleto_fields(valor_boleto="", data_vencimento="")
+        )
+        confirmed_process(invoice, boleto)
+        invalid = raised_by(invoice)
+        self.assert_location(
+            only(invalid, "amount_missing"),
+            fix="fields",
+            fields=("valor_boleto", "valor_documento"),
+            document=boleto,
+        )
+        self.assert_location(
+            only(invalid, "due_date_missing"),
+            fix="fields",
+            fields=("data_vencimento",),
+            document=boleto,
+        )
+
+    def test_due_date_missing_on_a_boleto_names_the_due_date(self):
+        boleto = make_document(self.world, boleto_fields(data_vencimento=""))
+        self.assert_location(
+            only(raised_by(boleto), "due_date_missing"),
+            fix="fields",
+            fields=("data_vencimento",),
+            document=boleto,
+        )
+
+    def test_invoice_without_process_asks_for_the_payment_process(self):
+        invoice = make_document(self.world, invoice_fields())
+        self.assert_location(
+            only(raised_by(invoice), "due_date_missing"),
+            fix="payment_process",
+            document=invoice,
+        )
+
+    def test_diverging_amounts_point_to_the_invoice_amount_and_the_boletos(self):
+        invoice = make_document(self.world, invoice_fields())
+        first = make_document(self.world, boleto_fields(valor_boleto="300,00"))
+        second = make_document(self.world, boleto_fields(valor_boleto="300,00"))
+        confirmed_process(invoice, first, second)
+        error = only(raised_by(invoice), "amounts_diverge")
+        self.assert_location(
+            error, fix="fields", fields=("valor_nota",), document=invoice
+        )
+        assert set(error.related_document_ids) == {str(first.id), str(second.id)}
+
+    def test_unsupported_and_covered_documents_have_nothing_to_fix(self):
+        other = make_document(self.world, {"nome": "contrato"})
+        self.assert_location(
+            only(raised_by(other), "document_not_supported"),
+            fix="none",
+            document=other,
+        )
+        invoice = make_document(self.world, invoice_fields())
+        boleto = make_document(self.world, boleto_fields())
+        confirmed_process(invoice, boleto)
+        self.assert_location(
+            only(raised_by(boleto), "covered_by_invoice"), fix="none", document=boleto
+        )
+
+    def test_location_is_part_of_the_serialized_error(self):
+        boleto = make_document(self.world, boleto_fields(data_vencimento=""))
+        error = only(raised_by(boleto), "due_date_missing")
+        assert error.as_dict()["fields"] == ["data_vencimento"]
+        assert error.location() == {
+            "code": "due_date_missing",
+            "message": "O boleto está sem data de vencimento.",
+            "fix": "fields",
+            "fields": ["data_vencimento"],
+            "document_id": str(boleto.id),
+            "related_document_ids": [],
+        }

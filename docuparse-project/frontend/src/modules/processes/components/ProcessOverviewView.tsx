@@ -114,7 +114,12 @@ export function ProcessOverviewView() {
                 </div>
             )}
             {validateId ? (
-                <ValidationDrawer documentId={validateId} onClose={closeDrawer} onValidated={handleValidated} />
+                <ValidationDrawer
+                    documentId={validateId}
+                    onClose={closeDrawer}
+                    onValidated={handleValidated}
+                    onCorrected={() => queryClient.invalidateQueries({ queryKey: processKeys.all })}
+                />
             ) : null}
         </div>
     )

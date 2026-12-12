@@ -6,6 +6,10 @@ import type { Document } from '../types'
 import { OptionPickerForm } from './OptionPickerForm'
 import { SuggestedAccounts } from './SuggestedAccounts'
 
+function IssueText({ text }: { text: string }) {
+    return text ? <p className="text-xs font-medium text-red-700">{text}</p> : null
+}
+
 /**
  * Revisão da conta classificada: mostra a conta sugerida pelo motor (e por quê)
  * e deixa o operador trocá-la por outra do plano do condomínio antes da decisão.
@@ -14,13 +18,18 @@ import { SuggestedAccounts } from './SuggestedAccounts'
 export function ClassificationReviewPanel({
     document,
     onChanged,
+    condominiumIssue = '',
+    accountIssue = '',
 }: {
     document: Document
     onChanged: () => void | Promise<unknown>
+    /** Problemas apontados pela conferência do Superlógica. */
+    condominiumIssue?: string
+    accountIssue?: string
 }) {
     const [editingCondominium, setEditingCondominium] = useState(false)
     const review = useClassificationReview({ document, editingCondominium, onChanged })
-    const locked = isClassificationLocked(document.status)
+    const locked = isClassificationLocked(document)
     const classification = document.classification ?? null
     const condominium = document.condominium ?? null
 
@@ -42,6 +51,7 @@ export function ClassificationReviewPanel({
         <section aria-label="Classificação contábil" className="rounded-md border border-zinc-200">
             <div className="border-b border-zinc-200 px-3 py-2 text-sm font-semibold">Classificação contábil</div>
             <div className="space-y-3 p-3">
+                <IssueText text={condominiumIssue} />
                 {!condominium || editingCondominium ? (
                     <div className="space-y-1">
                         <p className="text-sm text-zinc-600">
@@ -97,6 +107,7 @@ export function ClassificationReviewPanel({
                                 <p className="text-zinc-600">Nenhuma conta foi sugerida. Escolha uma abaixo.</p>
                             )}
                         </div>
+                        <IssueText text={accountIssue} />
                         {review.accounts.loadError ? <Alert tone="error">{review.accounts.loadError}</Alert> : null}
                         {locked ? null : (
                             <SuggestedAccounts
@@ -108,7 +119,7 @@ export function ClassificationReviewPanel({
                         )}
                         {locked ? (
                             <p className="text-xs text-zinc-500">
-                                O documento já foi decidido; a conta não pode mais ser alterada.
+                                O documento já foi rejeitado ou enviado ao ERP; a conta não pode mais ser alterada.
                             </p>
                         ) : (
                             <OptionPickerForm

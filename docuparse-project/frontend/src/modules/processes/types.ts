@@ -3,8 +3,8 @@ import type { ErpState } from '../../shared/utils'
 
 export type { Paginated }
 
-// "classification" é a última caixa do diagrama (acontece depois da validação
-// humana e segue fora da plataforma) — estática, como "register".
+// "classification" é a última caixa do diagrama: depois da validação humana, mostra
+// a conferência local do documento contra o que o Superlógica exige.
 export type StepKey = 'register' | 'ocr' | 'extraction' | 'validation_decision' | 'classification'
 
 /**
@@ -140,6 +140,15 @@ export interface ProcessStep {
     executions: StepExecution[]
     /** Só em `ocr` e `extraction`; null sem job ativo. */
     active_job?: ActiveJob | null
+    /** Só em `classification`, depois da aprovação: a conferência local contra o
+     * Superlógica (o detalhe completo vem de GET /documents/:id/erp/check). */
+    check?: StepErpCheck | null
+}
+
+/** Resumo da conferência que a caixa "Classificação" precisa. */
+export interface StepErpCheck {
+    status: 'compliant' | 'non_compliant' | 'not_applicable'
+    errors: { code: string }[]
 }
 
 export interface ProcessPipeline {

@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .erp_views import (
+    document_erp_check_view,
     document_erp_confirm_view,
     document_erp_retry_view,
     document_erp_view,
@@ -75,6 +76,11 @@ urlpatterns = [
         name="document-validate",
     ),
     path("documents/<uuid:document_id>/erp", document_erp_view, name="document-erp"),
+    path(
+        "documents/<uuid:document_id>/erp/check",
+        document_erp_check_view,
+        name="document-erp-check",
+    ),
     path(
         "documents/<uuid:document_id>/erp/confirm",
         document_erp_confirm_view,

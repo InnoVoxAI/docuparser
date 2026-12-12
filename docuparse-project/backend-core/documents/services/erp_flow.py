@@ -119,9 +119,30 @@ def _draft_info(
     try:
         return build_draft(document).summary(), []
     except DraftInvalid as invalid:
-        return None, [
-            {"code": error.code, "message": error.message} for error in invalid.errors
-        ]
+        return None, [error.location() for error in invalid.errors]
+
+
+def corrections_allowed(document: Document) -> bool:
+    """Condomínio, conta e campos ainda podem ser corrigidos?
+
+    Sim enquanto nada foi enviado ao ERP: antes da decisão, aprovado aguardando
+    confirmação, simulação (dry-run) ou falha que pede correção. Não depois de
+    rejeitado, durante o envio, depois de enviado, nem numa falha retentável (o ERP
+    pode ter aceitado; reenvia-se o mesmo conteúdo).
+    """
+    if document.status == Document.Status.REJECTED:
+        return False
+    attempt = _attempt(document)
+    if attempt is None:
+        return document.status not in (
+            Document.Status.ERP_INTEGRATION_REQUESTED,
+            Document.Status.ERP_SENT,
+        )
+    if attempt.status in (Status.PENDING_CONFIRMATION, Status.DRY_RUN):
+        return True
+    if attempt.status == Status.FAILED:
+        return not (attempt.response_payload or {}).get("retryable")
+    return False
 
 
 def erp_detail(document: Document) -> dict[str, Any]:
@@ -153,6 +174,7 @@ def erp_detail(document: Document) -> dict[str, Any]:
         "next_retry_at": None,
         "external_id": attempt.external_id if attempt else "",
         "can_confirm": False,
+        "can_correct": corrections_allowed(document),
     }
     if state in (STATE_AWAITING, STATE_DRY_RUN, STATE_FAILED):
         detail["summary"], detail["errors"] = _draft_info(document)
@@ -282,6 +304,7 @@ def retry_send(document: Document, user) -> dict[str, Any]:
 __all__ = [
     "ErpFlowError",
     "confirm_send",
+    "corrections_allowed",
     "erp_detail",
     "erp_states_for",
     "idempotency_key_for",

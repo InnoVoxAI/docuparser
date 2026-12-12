@@ -113,3 +113,40 @@ describe('ProcessBreakdown - acessibilidade', () => {
         expect(classificationItem).not.toHaveTextContent('Concluído')
     })
 })
+
+describe('ProcessBreakdown - caixa Classificação', () => {
+    function approved(status: StepStatus, check: ProcessStep['check']): ProcessPipeline {
+        const data = pipeline({ ocr: 'OK', extraction: 'OK', validation_decision: 'OK' })
+        data.steps = data.steps.map((step) => (step.key === 'classification' ? { ...step, status, check } : step))
+        return data
+    }
+
+    it('com pendências vira botão que abre a validação', async () => {
+        const onOpenValidation = vi.fn()
+        const { container } = render(
+            <ProcessBreakdown
+                pipeline={approved('ERROR', { status: 'non_compliant', errors: [{ code: 'amount_missing' }] })}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={onOpenValidation}
+            />,
+        )
+        const button = await screen.findByRole('button', { name: /Classificação/ })
+        expect(button).toHaveTextContent('1 pendência')
+        expect(button).toHaveTextContent('Corrigir na validação')
+        button.click()
+        expect(onOpenValidation).toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('conferida não é clicável e não diz que o ERP aceitou', async () => {
+        render(
+            <ProcessBreakdown
+                pipeline={approved('OK', { status: 'compliant', errors: [] })}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={vi.fn()}
+            />,
+        )
+        expect(await screen.findByLabelText('Classificação: Dados conferidos')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Classificação/ })).not.toBeInTheDocument()
+    })
+})

@@ -31,7 +31,9 @@ cadastro de condomínios, contas e fornecedores continuam sem existir (só API).
   (story 3). Esta story não mudou isso; só o consome.
 - **Trava**: documento `APPROVED`, `REJECTED` ou em `ERP_*` não aceita mais troca de conta
   nem de condomínio (409 no backend, painel somente leitura no frontend). Critério do
-  ticket: "antes de aprovar".
+  ticket: "antes de aprovar". **Substituída em 2026-12-12**: aprovado e ainda não enviado ao
+  ERP volta a aceitar correção (ver
+  [[Conferência do documento contra o Superlógica na caixa Classificação]]).
 
 ## Backend
 

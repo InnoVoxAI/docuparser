@@ -21,6 +21,12 @@ from django.utils import timezone
 from orchestrator.models import TaskExecution
 
 from documents.models import Document
+from documents.services.erp_check import (
+    COMPLIANT,
+    NON_COMPLIANT,
+    NOT_APPLICABLE,
+    check_document,
+)
 
 STEP_ORDER = ["ocr", "extraction", "validation_decision"]
 STEP_LABELS = {
@@ -416,6 +422,18 @@ def _latest_status(task: TaskExecution) -> str:
     return task.status
 
 
+# Depois da aprovação a caixa "classification" mostra a conferência do ERP.
+_CHECKED_STATUSES = frozenset(
+    {
+        Document.Status.APPROVED,
+        Document.Status.ERP_INTEGRATION_REQUESTED,
+        Document.Status.ERP_SENT,
+        Document.Status.ERP_FAILED,
+    }
+)
+_STATUS_BY_CHECK = {COMPLIANT: "OK", NON_COMPLIANT: "ERROR", NOT_APPLICABLE: "SKIPPED"}
+
+
 def build_pipeline_detail(document: Document) -> dict[str, Any]:
     """Agrupa o histórico de TaskExecution do documento nos "steps" fixos do
     diagrama do dashboard, mais uma caixa estática "register" (o registro do
@@ -477,15 +495,18 @@ def build_pipeline_detail(document: Document) -> dict[str, Any]:
         )
 
     # "classification" é a última caixa do diagrama e, como "register", é
-    # estática (sem TaskExecution própria). A classificação acontece depois da
-    # validação e continua FORA da plataforma — daqui nunca dá pra afirmar que
-    # ela terminou, então a caixa nunca fica "OK/Concluído": no máximo "em
-    # andamento" (o frontend deriva isso de validation == OK). Só ERP_FAILED
-    # vira erro explícito.
+    # estática (sem TaskExecution própria). Depois da aprovação ela mostra a
+    # conferência local contra o que a despesa do Superlógica exige
+    # (erp_check, só leitura): "OK" se passa, "ERROR" se falta algo, "SKIPPED"
+    # se o documento não gera despesa própria. ERP_FAILED continua erro. "OK"
+    # não garante que o ERP aceite: fornecedor e duplicidade só ele confere.
+    classification_status = "PENDING"
+    check = None
+    if document.status in _CHECKED_STATUSES:
+        check = check_document(document)
+        classification_status = _STATUS_BY_CHECK[check["status"]]
     if document.status == Document.Status.ERP_FAILED:
         classification_status = "ERROR"
-    else:
-        classification_status = "PENDING"
     steps.append(
         {
             "key": "classification",
@@ -493,6 +514,7 @@ def build_pipeline_detail(document: Document) -> dict[str, Any]:
             "status": classification_status,
             "retryable": False,
             "executions": [],
+            "check": check,
         }
     )
 

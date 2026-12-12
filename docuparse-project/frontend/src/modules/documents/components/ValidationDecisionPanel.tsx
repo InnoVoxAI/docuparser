@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ClipboardCheck } from 'lucide-react'
 import { Alert, EmptyState } from '../../../shared/components'
+import type { ErpCheckHighlights } from '../erpCheck'
 import type { Document, FieldRow, FieldVersionsResponse, SaveMessage, SchemaConfig } from '../types'
 import { ClassificationReviewPanel } from './ClassificationReviewPanel'
 import { DocumentMetadataPanel } from './DocumentMetadataPanel'
@@ -42,6 +43,8 @@ export function ValidationDecisionPanel({
     onApprove,
     onReject,
     onClassificationChanged,
+    erpCheckNotice = null,
+    erpHighlights,
     fillHeight = false,
 }: {
     selectedDocument: Document | null
@@ -78,6 +81,10 @@ export function ValidationDecisionPanel({
     onReject: () => void | Promise<unknown>
     /** Recarrega o documento depois que o operador troca condomínio ou conta. */
     onClassificationChanged: () => void | Promise<unknown>
+    /** Resultado da conferência do Superlógica, logo abaixo das ações. */
+    erpCheckNotice?: ReactNode
+    /** Campos, condomínio e conta apontados pela conferência. */
+    erpHighlights?: ErpCheckHighlights
     /** Só a lista de campos rola por dentro; o resto (ações, metadados) fica
      * fixo — usado no drawer expandido, que não deve rolar a página toda. */
     fillHeight?: boolean
@@ -118,10 +125,16 @@ export function ValidationDecisionPanel({
                         onReject={() => setRejectDialogOpen(true)}
                     />
                     {submitError && !rejectDialogOpen ? <Alert tone="error">{submitError}</Alert> : null}
+                    {erpCheckNotice}
                     <OcrIncompleteAlert document={selectedDocument} />
 
                     <DocumentMetadataPanel document={selectedDocument} />
-                    <ClassificationReviewPanel document={selectedDocument} onChanged={onClassificationChanged} />
+                    <ClassificationReviewPanel
+                        document={selectedDocument}
+                        onChanged={onClassificationChanged}
+                        condominiumIssue={erpHighlights?.condominium}
+                        accountIssue={erpHighlights?.account}
+                    />
                     <ErpSendPanel documentId={selectedDocument.id} onChanged={onClassificationChanged} />
                     {!selectedDocument.extraction_result ? (
                         <Alert>
@@ -142,6 +155,7 @@ export function ValidationDecisionPanel({
                                 onRunExtract={onRunExtract}
                                 fieldRows={fieldRows}
                                 onFieldRowsChange={onFieldRowsChange}
+                                fieldErrors={erpHighlights?.fieldErrors}
                                 fillHeight
                             />
                         </div>
@@ -156,6 +170,7 @@ export function ValidationDecisionPanel({
                             onRunExtract={onRunExtract}
                             fieldRows={fieldRows}
                             onFieldRowsChange={onFieldRowsChange}
+                            fieldErrors={erpHighlights?.fieldErrors}
                         />
                     )}
                 </div>

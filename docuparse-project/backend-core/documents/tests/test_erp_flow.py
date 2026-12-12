@@ -397,7 +397,7 @@ class FailureAndRetryTests(ErpFlowTestCase):
         )
         # O ERP aceitou o envio anterior; só a resposta se perdeu.
         self.read_session.routes[("GET", "despesas")] = [
-            expense("777", due="20/07/2026")
+            expense("777", due="07/20/2026 00:00:00")
         ]
         posts_before = len(self.write_session.posts())
 
@@ -481,7 +481,7 @@ class FailureAndRetryTests(ErpFlowTestCase):
 
     def test_expense_already_in_the_erp_is_reported_not_duplicated(self):
         self.read_session.routes[("GET", "despesas")] = [
-            expense("555", due="20/07/2026")
+            expense("555", due="07/20/2026 00:00:00")
         ]
         self.confirm()
         body = self.erp()

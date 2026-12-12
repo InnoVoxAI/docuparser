@@ -11,7 +11,7 @@ from erp_import.sources.superlogica import SuperlogicaClient
 from erp_export import payload
 from erp_export.draft import ExpenseDraft, Installment
 from erp_export.errors import ExportError
-from erp_export.lookup import find_existing_expense, resolve_supplier_id
+from erp_export.lookup import erp_date, find_existing_expense, resolve_supplier
 
 from .helpers import (
     CONDOMINIUM_ERP_ID,
@@ -55,13 +55,16 @@ def expense(
     expense_id="1",
     tax_id=SUPPLIER_CNPJ,
     amount="1000.00",
-    due="20/07/2026",
-    issued="10/07/2026",
+    due="07/20/2026 00:00:00",
+    issued="07/10/2026 00:00:00",
 ):
+    # Formato real: uma linha por parcela; a apropriação traz a fração (1.0 = 100%).
     return {
         "id_despesa_des": expense_id,
-        "st_cpfcnpjrecebedor_con": tax_id,
-        "apropriacao": [{"st_conta_cont": "2.1.02", "vl_valor_apro": amount}],
+        "id_parcela_pdes": f"p{expense_id}",
+        "st_cpf_con": tax_id,
+        "vl_valor_pdes": amount,
+        "apropriacao": [{"st_conta_cont": "2.1.02", "vl_valor_apro": "1.00000000000"}],
         "dt_vencimento_pdes": due,
         "dt_despesa_des": issued,
     }
@@ -86,9 +89,10 @@ def test_supplier_is_resolved_by_tax_id():
     row = {
         payload.SUPPLIER_ID_KEY: "321",
         payload.SUPPLIER_TAX_ID_KEYS[0]: "12.345.678/0001-95",
+        payload.SUPPLIER_NAME_KEY: "FORNECEDOR LTDA",
     }
     session = FakeSession({("GET", "fornecedores"): [row]})
-    assert resolve_supplier_id(reader(session), SUPPLIER_CNPJ) == "321"
+    assert resolve_supplier(reader(session), SUPPLIER_CNPJ) == ("321", "FORNECEDOR LTDA")
     assert session.calls[0]["params"] == {payload.SUPPLIER_SEARCH_PARAM: SUPPLIER_CNPJ}
 
 
@@ -96,7 +100,7 @@ def test_supplier_not_registered_blocks_with_an_actionable_message():
     other = {payload.SUPPLIER_ID_KEY: "9", payload.SUPPLIER_TAX_ID_KEYS[0]: OTHER_CNPJ}
     session = FakeSession({("GET", "fornecedores"): [other]})
     with pytest.raises(ExportError) as raised:
-        resolve_supplier_id(reader(session), SUPPLIER_CNPJ)
+        resolve_supplier(reader(session), SUPPLIER_CNPJ)
     assert raised.value.code == "supplier_not_found"
     assert raised.value.retryable is False
     assert "Cadastre o fornecedor" in raised.value.message
@@ -113,16 +117,38 @@ def test_finds_the_same_supplier_amount_and_due_date():
 
 
 def test_matches_when_the_erp_has_the_date_only_in_the_expense_date_field():
-    row = expense("78", due="", issued="20/07/2026")
+    row = expense("78", due="", issued="07/20/2026 00:00:00")
     found, _ = lookup([row])
     assert found == "78"
 
 
-def test_amount_is_the_sum_of_the_allocations():
-    row = expense("79", amount="400.00")
-    row["apropriacao"].append({"st_conta_cont": "2.1.03", "vl_valor_apro": "600.00"})
-    found, _ = lookup([row])
+def test_the_allocation_share_is_not_taken_as_the_amount():
+    # Despesa real de R$ 1,23: a apropriação diz 1.0 (100%), o valor está na parcela.
+    found, _ = lookup([expense("79", amount="1000.00")])
     assert found == "79"
+    row = expense("80", amount="1.00")
+    row["apropriacao"][0]["vl_valor_apro"] = "1000.00"
+    found, _ = lookup([row])
+    assert found is None
+
+
+def test_supplier_matches_on_either_tax_id_field():
+    # O recebedor pode ser outro; o CNPJ do fornecedor vem em `st_cpf_con`.
+    row = expense("81")
+    row["st_cpfcnpjrecebedor_con"] = OTHER_CNPJ
+    found, _ = lookup([row])
+    assert found == "81"
+
+
+def test_each_installment_is_matched_by_its_own_value_and_due_date():
+    parts = [
+        Installment(Decimal("600.00"), date(2026, 7, 20)),
+        Installment(Decimal("400.00"), date(2026, 8, 20)),
+    ]
+    second = expense("82", amount="400.00", due="08/20/2026 00:00:00", issued="")
+    session = FakeSession({("GET", "despesas"): pages([second])})
+    multi = ExpenseDraft(**{**draft().__dict__, "amount": Decimal("1000.00"), "installments": parts})
+    assert find_existing_expense(reader(session), multi) == "82"
 
 
 @pytest.mark.parametrize(
@@ -130,7 +156,7 @@ def test_amount_is_the_sum_of_the_allocations():
     [
         expense(tax_id=OTHER_CNPJ),
         expense(amount="1000.50"),
-        expense(due="21/08/2026", issued="21/08/2026"),
+        expense(due="08/21/2026", issued="08/21/2026"),
     ],
     ids=["outro fornecedor", "outro valor", "outro vencimento"],
 )
@@ -141,7 +167,7 @@ def test_does_not_confuse_a_similar_but_different_expense(row):
 
 def test_a_recurring_expense_of_another_month_is_not_a_duplicate():
     # Mesmo fornecedor e mesmo valor, mas de outro mês.
-    found, _ = lookup([expense("80", due="20/06/2026", issued="20/06/2026")])
+    found, _ = lookup([expense("80", due="06/20/2026", issued="06/20/2026")])
     assert found is None
 
 
@@ -171,3 +197,21 @@ def test_query_is_scoped_to_the_condominium_and_a_date_window():
     params = session.calls[0]["params"]
     assert params["idCondominio"] == CONDOMINIUM_ERP_ID
     assert params["dtInicio"] < "2026-07-20" < params["dtFim"]
+
+
+def test_erp_dates_are_read_month_first():
+    # O Superlógica devolve `MM/DD/AAAA 00:00:00` (verificado em 2026-12-02).
+    assert erp_date("08/15/2025 00:00:00") == date(2025, 8, 15)
+    # Ambígua: lida como 1º de novembro, nunca 11 de janeiro.
+    assert erp_date("11/01/2026") == date(2026, 11, 1)
+    assert erp_date("2026-07-20") == date(2026, 7, 20)
+    assert erp_date("") is None
+    assert erp_date("15/08/2025") is None  # dia primeiro não é o formato do ERP
+
+
+def test_an_ambiguous_date_is_not_matched_day_first():
+    # 07/01 é 1º de julho; o vencimento procurado é 7 de janeiro.
+    found, _ = lookup([expense("81", due="07/01/2026", issued="")], due=date(2026, 1, 7))
+    assert found is None
+    found, _ = lookup([expense("82", due="01/07/2026", issued="")], due=date(2026, 1, 7))
+    assert found == "82"

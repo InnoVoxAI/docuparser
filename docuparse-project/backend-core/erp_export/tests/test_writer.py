@@ -42,7 +42,8 @@ def test_successful_post_returns_the_expense_id():
     result = writer(session).post("despesas", BODY)
     assert result.external_id == "9001"
     assert session.methods() == ["POST"]
-    assert session.calls[0]["json"] == BODY
+    assert session.calls[0]["data"] == BODY
+    assert "json" not in session.calls[0]
 
 
 def test_id_is_found_inside_a_data_envelope():
@@ -140,10 +141,36 @@ def test_tokens_travel_only_in_headers_never_in_the_url_or_body():
     assert session.headers["access_token"] == ACCESS_TOKEN
     call = session.calls[0]
     assert APP_TOKEN not in call["url"] and ACCESS_TOKEN not in call["url"]
-    assert APP_TOKEN not in str(call["json"])
+    assert APP_TOKEN not in str(call["data"])
 
 
 def test_the_conftest_blocks_any_real_http_call():
     real = requests.Session()
     with pytest.raises(AssertionError, match="bloqueada"):
         real.get("https://api.superlogica.net/v2/condor/despesas")
+
+
+def test_a_refusal_inside_a_2xx_body_is_a_known_rejection():
+    # Formato real do Superlógica (2026-12-02): HTTP 206 com status 500 no corpo.
+    refusal = [{"status": "500", "msg": "Erro: Nenhuma parcela enviada."}]
+    session = FakeSession({("POST", "despesas"): FakeResponse(206, refusal)})
+    with pytest.raises(ExportError) as raised:
+        writer(session).post("despesas", BODY)
+    assert raised.value.code == "erp_rejected"
+    assert raised.value.retryable is False
+    assert raised.value.outcome_unknown is False
+    assert "Nenhuma parcela enviada" in raised.value.message
+
+
+
+def test_reads_the_id_from_the_real_success_reply():
+    # Formato real do Superlógica (2026-12-02), com valores fictícios.
+    reply = [
+        {
+            "status": "200",
+            "msg": "Sucesso.",
+            "data": {"id_despesa_des": "351", "id_parcela_pdes": "368"},
+        }
+    ]
+    session = FakeSession({("POST", "despesas"): FakeResponse(200, reply)})
+    assert writer(session).post("despesas", BODY).external_id == "351"

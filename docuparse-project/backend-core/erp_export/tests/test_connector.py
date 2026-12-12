@@ -12,10 +12,15 @@ from documents.services.erp_retry import FINGERPRINT_KEY, STARTED_KEY
 
 from erp_export import payload
 from erp_export.connector import execute
-from erp_export.policy import LIVE_WRITES_ENV, SANDBOX_HOSTS_ENV
+from erp_export.policy import (
+    LIVE_WRITES_ENV,
+    SANDBOX_CONDOMINIUMS_ENV,
+    SANDBOX_HOSTS_ENV,
+)
 from erp_export.writer import SuperlogicaWriter
 
 from .helpers import (
+    CONDOMINIUM_ERP_ID,
     SANDBOX_HOST,
     SANDBOX_URL,
     SUPPLIER_CNPJ,
@@ -35,6 +40,7 @@ KEY = "tenant:doc:erp:v1"
 SUPPLIER_ROW = {
     payload.SUPPLIER_ID_KEY: "321",
     payload.SUPPLIER_TAX_ID_KEYS[0]: SUPPLIER_CNPJ,
+    payload.SUPPLIER_NAME_KEY: "FORNECEDOR NO ERP LTDA",
 }
 
 
@@ -139,6 +145,29 @@ class PolicyIsHonoredTests(ConnectorBase):
             result = self.run_without_network()
         assert result.error.code == "mode_blocked"
 
+    def test_sandbox_on_production_refuses_a_condominium_outside_the_list(self):
+        self.settings(base_url="https://api.superlogica.net/v2/condor")
+        env = {SANDBOX_HOSTS_ENV: "api.superlogica.net", SANDBOX_CONDOMINIUMS_ENV: "199"}
+        with patch.dict(os.environ, env):
+            result = self.run_without_network()
+        assert result.kind == "failed"
+        assert result.error.code == "mode_blocked"
+        assert result.error.retryable is False
+        assert STARTED_KEY not in (self.reload().response_payload or {})
+
+    def test_sandbox_on_production_sends_to_a_listed_test_condominium(self):
+        self.settings(base_url="https://api.superlogica.net/v2/condor")
+        env = {
+            SANDBOX_HOSTS_ENV: "api.superlogica.net",
+            SANDBOX_CONDOMINIUMS_ENV: CONDOMINIUM_ERP_ID,
+        }
+        with patch.dict(os.environ, env):
+            result, _, write = self.run_connector()
+        assert result.kind == "sent"
+        assert [p["data"][payload.CONDOMINIUM_KEY] for p in write.posts()] == [
+            CONDOMINIUM_ERP_ID
+        ]
+
     def test_live_is_blocked_without_network_even_with_everything_switched_on(self):
         self.settings(Mode.LIVE, base_url="", live_enabled=True)
         with patch.dict(os.environ, {LIVE_WRITES_ENV: "1"}):
@@ -174,10 +203,12 @@ class SendTests(ConnectorBase):
         assert result.reconciled is False
         assert set(read.methods()) == {"GET"}
         assert len(write.posts()) == 1
-        body = write.posts()[0]["json"]
-        assert body["ID_FORNECEDOR_FOR"] == "321"
-        assert body["APROPRIACAO"][0]["VL_VALOR_APRO"] == "1000.00"
-        assert body["PARCELAS"][0]["DT_VENCIMENTO_PDES"] == "07/20/2026"  # MM/DD/AAAA
+        body = write.posts()[0]["data"]
+        assert body["ID_CONTATO_CON"] == "321"
+        # O nome vem do cadastro do ERP, não do documento.
+        assert body["ST_NOME_CON"] == "FORNECEDOR NO ERP LTDA"
+        assert body["APROPRIACAO[0][VL_VALOR_PDES]"] == "1000.00"
+        assert body["DT_VENCIMENTOPRIMEIRAPARCELA"] == "07/20/2026"  # MM/DD/AAAA
 
     def test_the_started_marker_is_saved_before_the_post(self):
         self.settings()
@@ -209,7 +240,7 @@ class SendTests(ConnectorBase):
         self.settings()
         get = {
             ("GET", "fornecedores"): [SUPPLIER_ROW],
-            ("GET", "despesas"): [expense("555", due="20/07/2026")],
+            ("GET", "despesas"): [expense("555", due="07/20/2026 00:00:00")],
         }
         result, _, write = self.run_connector(get=get)
         assert result.kind == "failed"
@@ -268,7 +299,7 @@ class LostResponseTests(ConnectorBase):
         self.first_attempt_loses_the_response()
         get = {
             ("GET", "fornecedores"): [SUPPLIER_ROW],
-            ("GET", "despesas"): [expense("777", due="20/07/2026")],
+            ("GET", "despesas"): [expense("777", due="07/20/2026 00:00:00")],
         }
         result, _, write = self.run_connector(get=get)
         assert result.kind == "sent"
@@ -291,7 +322,7 @@ class LostResponseTests(ConnectorBase):
         self.settings()
         get = {
             ("GET", "fornecedores"): [SUPPLIER_ROW],
-            ("GET", "despesas"): [expense("888", due="20/07/2026")],
+            ("GET", "despesas"): [expense("888", due="07/20/2026 00:00:00")],
         }
         result, _, _ = self.run_connector(get=get)
         assert result.error.code == "duplicate_in_erp"

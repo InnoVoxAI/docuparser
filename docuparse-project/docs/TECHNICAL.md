@@ -1288,13 +1288,14 @@ A despesa de um documento aprovado é lançada no Superlógica pelo pacote `erp_
 Travas, todas obrigatórias para um envio real:
 
 - **`superlogica_dry_run`** (ligado por padrão): monta e valida a despesa e não envia. Fica na tela de integrações.
-- **Sandbox:** só envia a um host listado em `SUPERLOGICA_SANDBOX_HOSTS` (vazio por padrão) e nunca ao host de produção.
+- **Sandbox:** só envia a um host listado em `SUPERLOGICA_SANDBOX_HOSTS` (vazio por padrão). O Superlógica não tem host de teste próprio, então o host de produção só é aceito se também estiver nessa lista **e** `SUPERLOGICA_SANDBOX_CONDOMINIUMS` listar os condomínios de teste; o conector recusa despesa de qualquer outro condomínio (antes da consulta e de novo no corpo do POST).
 - **Live:** exige a habilitação do tenant (`erp_live_writes`, nunca pela API), `SUPERLOGICA_LIVE_WRITES=1` no servidor e o contrato de escrita verificado em ambiente de teste (`erp_export/payload.py: CONTRACT_VERIFIED`, hoje `False`).
 - O escritor só conhece um endpoint de escrita (`POST despesas`), nunca repete um POST sozinho e nunca registra token nem corpo.
 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `SUPERLOGICA_SANDBOX_HOSTS` | vazio | Hosts autorizados para o modo `sandbox`, separados por vírgula |
+| `SUPERLOGICA_SANDBOX_CONDOMINIUMS` | vazio | Ids (do ERP) dos condomínios de teste em que o modo `sandbox` pode lançar no host de produção, separados por vírgula |
 | `SUPERLOGICA_LIVE_WRITES` | desligado | `1` libera o envio real no servidor (ainda exige a habilitação do tenant) |
 
 O conector roda em processo (fila de segundo plano do core, como OCR e extração), sem depender

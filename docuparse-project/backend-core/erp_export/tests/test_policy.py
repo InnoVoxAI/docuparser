@@ -7,6 +7,7 @@ from documents.models import IntegrationSettings
 from erp_export.policy import (
     DEFAULT_PRODUCTION_URL,
     LIVE_WRITES_ENV,
+    SANDBOX_CONDOMINIUMS_ENV,
     SANDBOX_HOSTS_ENV,
     confirmation_required,
     evaluate_policy,
@@ -70,6 +71,30 @@ def test_sandbox_never_points_to_production_even_if_allowlisted():
     policy = evaluate_policy(config, environ={SANDBOX_HOSTS_ENV: "api.superlogica.net"})
     assert policy.send_allowed is False
     assert "produção" in policy.blocked_reason
+
+
+def test_sandbox_on_production_needs_the_host_and_the_test_condominiums():
+    config = cfg(
+        Mode.SANDBOX,
+        superlogica_base_url=DEFAULT_PRODUCTION_URL,
+        superlogica_dry_run=False,
+    )
+    both = {SANDBOX_HOSTS_ENV: "api.superlogica.net", SANDBOX_CONDOMINIUMS_ENV: " 199, 7 "}
+    ok = evaluate_policy(config, environ=both)
+    assert ok.send_allowed is True
+    assert ok.allowed_condominiums == frozenset({"199", "7"})
+
+    only_condominiums = evaluate_policy(config, environ={SANDBOX_CONDOMINIUMS_ENV: "199"})
+    assert only_condominiums.send_allowed is False
+    assert SANDBOX_HOSTS_ENV in only_condominiums.blocked_reason
+
+
+def test_condominium_restriction_applies_only_to_sandbox_on_production():
+    other_host = evaluate_policy(
+        cfg(Mode.SANDBOX, superlogica_base_url=SANDBOX_URL, superlogica_dry_run=False),
+        environ={SANDBOX_HOSTS_ENV: "sandbox.erp.test", SANDBOX_CONDOMINIUMS_ENV: "199"},
+    )
+    assert other_host.allowed_condominiums == frozenset()
 
 
 def test_sandbox_without_url_is_blocked():

@@ -39,7 +39,7 @@ from erp_import.sources.superlogica import SuperlogicaClient
 from erp_export import payload as contract
 from erp_export.draft import ExpenseDraft, build_draft
 from erp_export.errors import DraftInvalid, ExportError
-from erp_export.lookup import Reader, find_existing_expense, resolve_supplier_id
+from erp_export.lookup import Reader, find_existing_expense, resolve_supplier
 from erp_export.policy import WritePolicy, evaluate_policy
 from erp_export.writer import SuperlogicaWriter
 
@@ -95,7 +95,7 @@ def _clear_started(attempt: ERPIntegrationAttempt) -> None:
 
 def _dry_run(attempt: ERPIntegrationAttempt, draft: ExpenseDraft) -> ConnectorResult:
     # Monta o corpo só para provar que o mapeamento não quebra; ele não é guardado.
-    contract.build_expense_body(draft, supplier_id="dry-run")
+    contract.build_expense_body(draft, contract.Supplier("dry-run", draft.supplier_name))
     preview = draft.summary()
     _save_attempt(
         attempt,
@@ -103,6 +103,18 @@ def _dry_run(attempt: ERPIntegrationAttempt, draft: ExpenseDraft) -> ConnectorRe
         response_payload={"dry_run": True, "preview": preview},
     )
     return ConnectorResult("dry_run", detail={"preview": preview})
+
+
+def _condominium_refused(policy: WritePolicy, condominium_id: str) -> ExportError | None:
+    """Sandbox no host de produção: só os condomínios de teste podem receber despesa."""
+    if not policy.allowed_condominiums:
+        return None
+    if str(condominium_id).strip().lower() in policy.allowed_condominiums:
+        return None
+    return ExportError(
+        "mode_blocked",
+        "O modo teste só lança despesas nos condomínios de teste autorizados.",
+    )
 
 
 def _send(
@@ -119,7 +131,7 @@ def _send(
 
     try:
         reader = reader_factory(tokens, policy.base_url)
-        supplier_id = resolve_supplier_id(reader, draft.supplier_tax_id)
+        supplier = resolve_supplier(reader, draft.supplier_tax_id)
         existing_id = find_existing_expense(reader, draft)
     except ExportError as error:
         return _failed(error)
@@ -162,7 +174,11 @@ def _send(
                 )
             )
 
-    body = contract.build_expense_body(draft, supplier_id)
+    body = contract.build_expense_body(draft, supplier)
+    # Segunda conferência, no corpo que vai de fato ao ERP.
+    refused = _condominium_refused(policy, body.get(contract.CONDOMINIUM_KEY, ""))
+    if refused:
+        return _failed(refused)
     _mark_started(attempt, draft.fingerprint())
     writer = writer_factory(tokens, policy.base_url)
     try:
@@ -204,4 +220,7 @@ def execute(
         return _dry_run(attempt, draft)
     if not policy.send_allowed:
         return _failed(ExportError("mode_blocked", policy.blocked_reason))
+    refused = _condominium_refused(policy, draft.condominium_external_id)
+    if refused:
+        return _failed(refused)
     return _send(attempt, draft, policy, reader_factory, writer_factory)

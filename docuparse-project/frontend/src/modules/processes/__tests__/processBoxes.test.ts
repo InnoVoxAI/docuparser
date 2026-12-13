@@ -53,6 +53,25 @@ describe('caixa Classificação', () => {
         expect(other.hint).toMatch(/Só nota fiscal e boleto/)
     })
 
+    it('dados conferidos esperando o match não é pendência', () => {
+        const waiting = classificationBox(
+            step('PENDING', { status: 'awaiting_payment', errors: [{ code: 'payment_process_missing' }] }),
+            true,
+        )
+        expect(waiting.state).toBe('current')
+        expect(waiting.stateText).toBe('Aguardando match')
+        expect(waiting.action).toBeNull()
+
+        const broken = classificationBox(
+            step('ERROR', {
+                status: 'non_compliant',
+                errors: [{ code: 'amount_missing' }, { code: 'payment_process_missing' }],
+            }),
+            true,
+        )
+        expect(broken.stateText).toBe('1 pendência')
+    })
+
     it('sem conferência (backend antigo) segue "em andamento" depois da aprovação', () => {
         expect(classificationBox(step('PENDING'), true).state).toBe('current')
     })

@@ -33,8 +33,9 @@ export function erpCheckHighlights(
     fieldNames: readonly string[],
 ): ErpCheckHighlights {
     if (!check || check.status !== 'non_compliant') return NONE
-    const result: ErpCheckHighlights = { fieldErrors: {}, condominium: '', account: '', issues: check.errors }
-    for (const issue of check.errors) {
+    const issues = documentIssues(check)
+    const result: ErpCheckHighlights = { fieldErrors: {}, condominium: '', account: '', issues }
+    for (const issue of issues) {
         if (isOnOtherDocument(issue, documentId)) continue
         const message = describeErpCheckIssue(issue)
         if (issue.fix === 'condominium') result.condominium = message
@@ -47,9 +48,27 @@ export function erpCheckHighlights(
     return result
 }
 
+/** Falta só o processo de pagamento: não é pendência do documento, é o match. */
+export const PAYMENT_PROCESS_MISSING = 'payment_process_missing'
+
+/** Pendências do documento em si, sem a espera pelo match de pagamento. */
+export function documentIssues(check: ErpCheck): ErpIssue[] {
+    return check.errors.filter((issue) => issue.code !== PAYMENT_PROCESS_MISSING)
+}
+
+/** A despesa ainda espera o match confirmado em Pagamentos? */
+export function awaitsPaymentProcess(check: ErpCheck): boolean {
+    return check.errors.some((issue) => issue.code === PAYMENT_PROCESS_MISSING)
+}
+
 // Códigos cujo texto do backend traz o que a tela não sabe: o nome do boleto, os
 // valores somados, o condomínio ou a conta.
-const DETAIL_CODES = new Set(['amounts_diverge', 'condominium_not_linked', 'account_not_linked', 'account_outside_chart'])
+const DETAIL_CODES = new Set([
+    'amounts_diverge',
+    'condominium_not_linked',
+    'account_not_linked',
+    'account_outside_chart',
+])
 
 /** Mostrar a mensagem do backend como detalhe do problema? */
 export function showsBackendDetail(issue: ErpIssue, documentId: string): boolean {

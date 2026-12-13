@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from erp_export.draft import build_draft
+from erp_export.draft import PAYMENT_PROCESS_MISSING, build_draft
 from erp_export.errors import DraftInvalid
 
 from documents.models import Document
@@ -21,6 +21,10 @@ COMPLIANT = "compliant"
 NON_COMPLIANT = "non_compliant"
 # Não gera despesa própria: outro tipo de documento ou boleto coberto pela nota.
 NOT_APPLICABLE = "not_applicable"
+
+# Dados conferidos, só falta o processo de pagamento confirmado (match em Pagamentos):
+# não é pendência do documento.
+AWAITING_PAYMENT = "awaiting_payment"
 
 _NOT_APPLICABLE_CODES = frozenset({"document_not_supported", "covered_by_invoice"})
 
@@ -40,7 +44,10 @@ def check_document(document: Document) -> dict[str, Any]:
     except DraftInvalid as invalid:
         result["errors"] = [error.location() for error in invalid.errors]
         codes = {error.code for error in invalid.errors}
-        result["status"] = (
-            NOT_APPLICABLE if codes <= _NOT_APPLICABLE_CODES else NON_COMPLIANT
-        )
+        if codes <= _NOT_APPLICABLE_CODES:
+            result["status"] = NOT_APPLICABLE
+        elif codes == {PAYMENT_PROCESS_MISSING}:
+            result["status"] = AWAITING_PAYMENT
+        else:
+            result["status"] = NON_COMPLIANT
     return result

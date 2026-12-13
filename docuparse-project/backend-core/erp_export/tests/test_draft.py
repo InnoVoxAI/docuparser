@@ -52,18 +52,12 @@ class BoletoDraftTests(TestCase):
         make_tenant("tenant-draft-boleto")
         self.world = make_world()
 
-    def test_standalone_boleto_builds_a_single_installment(self):
+    def test_standalone_boleto_never_becomes_an_expense_on_its_own(self):
         document = make_document(self.world, boleto_fields())
-        draft = build_draft(document)
-        assert draft.kind == "boleto"
-        assert draft.condominium_external_id == CONDOMINIUM_ERP_ID
-        assert draft.chart_external_id == CHART_ERP_ID
-        assert draft.account_code == "2.1.02"
-        assert draft.supplier_tax_id == SUPPLIER_CNPJ
-        assert draft.amount == Decimal("1000.00")
-        assert [(i.amount, i.due_date) for i in draft.installments] == [
-            (Decimal("1000.00"), date(2026, 7, 20))
-        ]
+        with pytest.raises(DraftInvalid) as raised:
+            build_draft(document)
+        assert codes(raised.value) == ["payment_process_missing"]
+        assert raised.value.errors[0].fix == "payment_process"
 
     def test_boleto_that_belongs_to_a_confirmed_process_does_not_create_its_own_expense(
         self,
@@ -80,7 +74,9 @@ class BoletoDraftTests(TestCase):
         boleto = make_document(self.world, boleto_fields())
         process = PaymentProcess.objects.create(invoice=invoice)  # PENDING
         process.boletos.set([boleto])
-        assert build_draft(boleto).kind == "boleto"
+        with pytest.raises(DraftInvalid) as raised:
+            build_draft(boleto)
+        assert codes(raised.value) == ["payment_process_missing"]
 
 
 class InvoiceDraftTests(TestCase):
@@ -88,12 +84,38 @@ class InvoiceDraftTests(TestCase):
         make_tenant("tenant-draft-invoice")
         self.world = make_world()
 
-    def test_invoice_without_a_confirmed_process_has_no_due_date(self):
+    def test_invoice_without_a_confirmed_process_waits_for_the_match(self):
         document = make_document(self.world, invoice_fields())
         with pytest.raises(DraftInvalid) as raised:
             build_draft(document)
-        assert codes(raised.value) == ["due_date_missing"]
+        assert codes(raised.value) == ["payment_process_missing"]
         assert "processo de pagamento" in raised.value.errors[0].message
+
+    def test_the_expense_of_a_confirmed_process_carries_the_erp_links(self):
+        invoice = make_document(self.world, invoice_fields())
+        confirmed_process(invoice, make_document(self.world, boleto_fields()))
+        draft = build_draft(invoice)
+        assert draft.kind == "invoice"
+        assert draft.condominium_external_id == CONDOMINIUM_ERP_ID
+        assert draft.chart_external_id == CHART_ERP_ID
+        assert draft.account_code == "2.1.02"
+        assert draft.supplier_tax_id == SUPPLIER_CNPJ
+        assert draft.amount == Decimal("1000.00")
+        assert [(i.amount, i.due_date) for i in draft.installments] == [
+            (Decimal("1000.00"), date(2026, 7, 20))
+        ]
+
+    def test_the_pdfs_of_the_invoice_and_its_boletos_go_as_attachments(self):
+        invoice = make_document(self.world, invoice_fields(), filename="nota.pdf")
+        boleto = make_document(self.world, boleto_fields(), filename="boleto.pdf")
+        confirmed_process(invoice, boleto)
+        draft = build_draft(invoice)
+        assert [(a.document_id, a.filename) for a in draft.attachments] == [
+            (str(invoice.id), "nota.pdf"),
+            (str(boleto.id), "boleto.pdf"),
+        ]
+        assert draft.attachments[0].file_uri == "s3://x/nota.pdf"
+        assert draft.summary()["attachments"] == ["nota.pdf", "boleto.pdf"]
 
     def test_invoice_takes_installments_from_the_confirmed_process(self):
         invoice = make_document(self.world, invoice_fields(valor_nota="2000,00"))
@@ -167,7 +189,7 @@ class ValidationRuleTests(TestCase):
 
     def test_account_missing(self):
         invalid = self.draft_errors(make_world(), classified=False)
-        assert codes(invalid) == ["account_missing"]
+        assert codes(invalid) == ["account_missing", "payment_process_missing"]
 
     def test_account_outside_the_condominium_chart(self):
         from accounting.models import (
@@ -203,13 +225,17 @@ class ValidationRuleTests(TestCase):
         invalid = self.draft_errors(
             make_world(), boleto_fields(cnpj_cpf_beneficiario="11111111111111")
         )
-        assert codes(invalid) == ["supplier_tax_id_invalid"]
+        assert codes(invalid) == ["supplier_tax_id_invalid", "payment_process_missing"]
 
     def test_missing_amount_and_due_date(self):
         invalid = self.draft_errors(
             make_world(), boleto_fields(valor_boleto="", data_vencimento="")
         )
-        assert set(codes(invalid)) == {"amount_missing", "due_date_missing"}
+        assert set(codes(invalid)) == {
+            "amount_missing",
+            "due_date_missing",
+            "payment_process_missing",
+        }
 
     def test_zero_amount_counts_as_missing(self):
         invalid = self.draft_errors(make_world(), boleto_fields(valor_boleto="0,00"))
@@ -250,14 +276,17 @@ class FingerprintTests(TestCase):
         self.world = make_world()
 
     def test_fingerprint_changes_when_what_goes_to_the_erp_changes(self):
-        document = make_document(self.world, boleto_fields())
+        document = make_document(self.world, invoice_fields())
+        boleto = make_document(self.world, boleto_fields())
+        confirmed_process(document, boleto)
         before = build_draft(document).fingerprint()
         assert build_draft(document).fingerprint() == before
 
-        fields = document.extraction_result.fields
-        fields["valor_boleto"] = {"value": "1001,00", "confidence": 1.0}
-        document.extraction_result.fields = fields
-        document.extraction_result.save()
+        for item, field in ((document, "valor_nota"), (boleto, "valor_boleto")):
+            fields = item.extraction_result.fields
+            fields[field] = {"value": "1001,00", "confidence": 1.0}
+            item.extraction_result.fields = fields
+            item.extraction_result.save()
         assert build_draft(document).fingerprint() != before
 
 
@@ -399,7 +428,7 @@ class ErrorLocationTests(TestCase):
     def test_invoice_without_process_asks_for_the_payment_process(self):
         invoice = make_document(self.world, invoice_fields())
         self.assert_location(
-            only(raised_by(invoice), "due_date_missing"),
+            only(raised_by(invoice), "payment_process_missing"),
             fix="payment_process",
             document=invoice,
         )

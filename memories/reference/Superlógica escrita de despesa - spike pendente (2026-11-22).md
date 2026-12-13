@@ -79,7 +79,9 @@ DocuParser: `sandbox` no host de produção exige `SUPERLOGICA_SANDBOX_HOSTS` e
 
 ## Ainda pendente
 
-- [ ] Anexo do PDF no conector (contrato verificado, ver acima).
+- [x] Anexo do PDF no conector (2026-12-12): a nota e os boletos do processo vão anexados à
+  despesa. Falta rodar contra o Superlógica de teste. Ver
+  [[Despesa no Superlógica pelo processo de pagamento]].
 - [ ] Limite de taxa e permissão de escrita de um token restrito de verdade.
 - [ ] Trocar `CONTRACT_VERIFIED` para `True` em commit próprio (parcelas já verificadas).
 - [ ] A importação (`erp_import/sources/superlogica.py`) tem os mesmos dois erros de

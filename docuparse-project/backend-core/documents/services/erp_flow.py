@@ -1,8 +1,18 @@
-"""Fluxo do analista para o lançamento no ERP: confirmar, reenviar e ver o estado.
+"""Lançamento da despesa no ERP: quando enviar, reenviar e ver o estado.
 
-Em `sandbox` e `live` a aprovação do documento não envia nada: o analista vê o resumo
-do que será lançado e confirma. Em `mock` e `disabled` o comportamento de sempre
-continua (a aprovação já pede a integração).
+A despesa é do processo de pagamento confirmado (nota fiscal + boletos), e quem a
+carrega é a nota: a tentativa, a chave de idempotência e o status de ERP são os da
+nota; os boletos do processo seguem o estado dela. Nada vai ao ERP documento a
+documento:
+
+- aprovar um documento só confere os campos; se ele completa um processo já
+  confirmado, a despesa sai;
+- confirmar o match em Pagamentos envia a despesa se todos os documentos do processo
+  já estão aprovados;
+- um boleto sem processo confirmado e uma nota sem match nunca vão sozinhos.
+
+Despesa com pendência não sai: fica aguardando a correção, e o analista envia pelo
+painel do ERP. Falha retentável volta pelo reenvio.
 """
 
 from __future__ import annotations
@@ -10,14 +20,21 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from django.db.models import Q
 from django.utils import timezone as dj_timezone
 from events import ERPSendConfirmedEvent, ERPSendRetriedEvent
 
-from documents.models import Document, DocumentEvent, ERPIntegrationAttempt
+from documents.models import (
+    Document,
+    DocumentEvent,
+    ERPIntegrationAttempt,
+    PaymentProcess,
+)
 from documents.services import erp_retry
 from documents.services.erp_publisher import (
     current_integration_settings,
     ensure_pending_confirmation,
+    export_approved_if_enabled,
     idempotency_key_for,
     publish_erp_integration_requested,
 )
@@ -33,6 +50,19 @@ STATE_SENDING = "sending"
 STATE_SENT = "sent"
 STATE_FAILED = "failed"
 STATE_DRY_RUN = "dry_run"
+# Aprovado, mas a despesa espera o processo de pagamento: o match confirmado em
+# Pagamentos e todos os documentos dele aprovados.
+STATE_AWAITING_PAYMENT = "awaiting_payment"
+
+# Documento que já passou pela validação (aprovado, com ou sem ERP).
+_VALIDATED_STATUSES = frozenset(
+    {
+        Document.Status.APPROVED,
+        Document.Status.ERP_INTEGRATION_REQUESTED,
+        Document.Status.ERP_SENT,
+        Document.Status.ERP_FAILED,
+    }
+)
 
 _STATE_BY_STATUS = {
     Status.PENDING_CONFIRMATION: STATE_AWAITING,
@@ -58,26 +88,89 @@ class ErpFlowError(Exception):
         self.errors = errors or []
 
 
-def _confirmation_required() -> bool:
-    from erp_export.policy import confirmation_required
+def confirmed_process_of(document: Document) -> PaymentProcess | None:
+    """Processo de pagamento confirmado do documento (como nota ou como boleto)."""
+    return (
+        PaymentProcess.objects.filter(status=PaymentProcess.Status.CONFIRMED)
+        .filter(Q(invoice=document) | Q(boletos=document))
+        .select_related("invoice")
+        .distinct()
+        .first()
+    )
 
-    return confirmation_required(current_integration_settings())
+
+def process_ready(process: PaymentProcess) -> bool:
+    """A nota e todos os boletos já passaram pela validação."""
+    boletos = list(process.boletos.all())
+    documents = [process.invoice, *boletos]
+    return bool(boletos) and all(
+        doc.status in _VALIDATED_STATUSES for doc in documents
+    )
+
+
+def _covering_invoice(document: Document) -> Document | None:
+    """A nota que lança a despesa deste boleto, se ele está num processo confirmado."""
+    process = confirmed_process_of(document)
+    if process is None or process.invoice_id == document.id:
+        return None
+    return process.invoice
+
+
+def send_process_if_ready(process: PaymentProcess) -> bool:
+    """Envia a despesa do processo se ele está pronto e ainda não foi enviado.
+
+    Devolve se pediu o envio. Despesa com pendência fica aguardando a correção (o
+    analista envia pelo painel); tentativa já em andamento, enviada, com falha ou
+    simulada segue pelo caminho dela (reenvio ou novo envio manual).
+    """
+    process.refresh_from_db()
+    if process.status != PaymentProcess.Status.CONFIRMED or not process_ready(process):
+        return False
+    invoice = Document.objects.get(pk=process.invoice_id)
+    attempt = _attempt(invoice)
+    if attempt is not None and attempt.status != Status.PENDING_CONFIRMATION:
+        return False
+    _summary, errors = _draft_info(invoice)
+    if errors:
+        ensure_pending_confirmation(invoice)
+        return False
+    publish_erp_integration_requested(invoice)
+    return True
 
 
 def prepare_after_approval(document: Document) -> None:
-    """Chamado na aprovação. Confirmação exigida: só deixa aguardando; senão, integra."""
-    if _confirmation_required():
-        ensure_pending_confirmation(document)
-        return
-    publish_erp_integration_requested(document)
+    """Chamado na aprovação: exporta o JSON (se ligado) e, se o documento completa um
+    processo de pagamento confirmado, envia a despesa. Sozinho, nada vai ao ERP."""
+    export_approved_if_enabled(document)
+    process = confirmed_process_of(document)
+    if process is not None:
+        send_process_if_ready(process)
 
 
 def erp_states_for(document_ids: list) -> dict[Any, str]:
     """Estado do ERP de vários documentos numa consulta só (listagens)."""
-    states: dict[Any, str] = {}
-    attempts = ERPIntegrationAttempt.objects.filter(document_id__in=document_ids)
+    wanted = set(document_ids)
+    # Boleto de processo confirmado: o estado é o da nota, que lança a despesa.
+    invoice_of: dict[Any, Any] = {}
+    covering = PaymentProcess.objects.filter(
+        status=PaymentProcess.Status.CONFIRMED, boletos__in=wanted
+    ).prefetch_related("boletos")
+    for process in covering.distinct():
+        for boleto in process.boletos.all():
+            if boleto.pk in wanted:
+                invoice_of[boleto.pk] = process.invoice_id
+
+    owners = wanted | set(invoice_of.values())
+    by_owner: dict[Any, str] = {}
+    attempts = ERPIntegrationAttempt.objects.filter(document_id__in=owners)
     for attempt in attempts.order_by("created_at"):
-        states[attempt.document_id] = state_of(attempt)
+        by_owner[attempt.document_id] = state_of(attempt)
+
+    states: dict[Any, str] = {}
+    for document_id in wanted:
+        owner = invoice_of.get(document_id, document_id)
+        if owner in by_owner:
+            states[document_id] = by_owner[owner]
     return states
 
 
@@ -132,6 +225,10 @@ def corrections_allowed(document: Document) -> bool:
     """
     if document.status == Document.Status.REJECTED:
         return False
+    # O boleto do processo é parcela da despesa da nota: trava junto com ela.
+    invoice = _covering_invoice(document)
+    if invoice is not None:
+        return corrections_allowed(invoice)
     attempt = _attempt(document)
     if attempt is None:
         return document.status not in (
@@ -146,22 +243,38 @@ def corrections_allowed(document: Document) -> bool:
 
 
 def erp_detail(document: Document) -> dict[str, Any]:
-    """Estado completo do lançamento, para a tela de detalhe do documento."""
+    """Estado completo do lançamento, para a tela de detalhe do documento.
+
+    Boleto de processo confirmado mostra a despesa da nota (`invoice_id`), sem ações:
+    quem envia é a nota.
+    """
+    invoice = _covering_invoice(document)
+    if invoice is not None:
+        detail = erp_detail(invoice)
+        detail.update(
+            {
+                "invoice_id": str(invoice.id),
+                "can_confirm": False,
+                "can_retry": False,
+                "can_correct": corrections_allowed(document),
+            }
+        )
+        return detail
+
     config = current_integration_settings()
-    required = _confirmation_required()
     attempt = _attempt(document)
     state = state_of(attempt)
-    approved_without_attempt = (
-        attempt is None and document.status == Document.Status.APPROVED and required
-    )
-    if approved_without_attempt:
-        state = STATE_AWAITING
+    process = confirmed_process_of(document)
+    ready = process is not None and process_ready(process)
+    waiting = attempt is None or attempt.status == Status.PENDING_CONFIRMATION
+    if waiting and document.status == Document.Status.APPROVED:
+        state = STATE_AWAITING if ready else STATE_AWAITING_PAYMENT
 
     detail: dict[str, Any] = {
         "state": state,
         "mode": config.superlogica_mode,
         "dry_run": bool(config.superlogica_dry_run),
-        "confirmation_required": required,
+        "confirmation_required": False,
         "summary": None,
         "errors": [],
         "reason": "",
@@ -175,6 +288,8 @@ def erp_detail(document: Document) -> dict[str, Any]:
         "external_id": attempt.external_id if attempt else "",
         "can_confirm": False,
         "can_correct": corrections_allowed(document),
+        "invoice_id": "",
+        "attachments": None,
     }
     if state in (STATE_AWAITING, STATE_DRY_RUN, STATE_FAILED):
         detail["summary"], detail["errors"] = _draft_info(document)
@@ -185,9 +300,13 @@ def erp_detail(document: Document) -> dict[str, Any]:
         detail["reason"] = payload.get("reason", "")
         detail["code"] = payload.get("code", "")
         detail.update(_retry_info(attempt))
+    if attempt and attempt.status == Status.SENT:
+        detail["attachments"] = (attempt.response_payload or {}).get("attachments")
 
+    # Envio manual: a despesa do processo pronto que ficou com pendência (já
+    # corrigida), uma simulação, ou uma falha que pediu correção.
     detail["can_confirm"] = bool(
-        required
+        ready
         and not detail["errors"]
         and (
             detail["state"] in (STATE_AWAITING, STATE_DRY_RUN)
@@ -239,10 +358,25 @@ def _require_sendable_document(document: Document) -> None:
 
 
 def confirm_send(document: Document, user) -> dict[str, Any]:
-    """O analista confirma o primeiro envio (ou o reenvio depois de corrigir o documento)."""
-    if not _confirmation_required():
+    """O analista envia a despesa do processo pela nota: depois de corrigir uma
+    pendência, de uma simulação ou de uma falha que pediu correção. O primeiro envio
+    é automático (match confirmado com tudo aprovado)."""
+    if _covering_invoice(document) is not None:
         raise ErpFlowError(
-            "not_required", "Neste modo o envio ao ERP é automático, sem confirmação."
+            "covered_by_invoice",
+            "A despesa deste boleto é lançada pela nota fiscal do processo de pagamento.",
+        )
+    process = confirmed_process_of(document)
+    if process is None:
+        raise ErpFlowError(
+            "payment_process_missing",
+            "Só o processo de pagamento vai ao Superlógica: confirme o match da nota "
+            "fiscal com os boletos em Pagamentos.",
+        )
+    if not process_ready(process):
+        raise ErpFlowError(
+            "documents_pending",
+            "A nota fiscal e todos os boletos do processo precisam estar aprovados.",
         )
     attempt = _attempt(document)
     if attempt and attempt.status == Status.SENT:
@@ -304,11 +438,14 @@ def retry_send(document: Document, user) -> dict[str, Any]:
 __all__ = [
     "ErpFlowError",
     "confirm_send",
+    "confirmed_process_of",
     "corrections_allowed",
     "erp_detail",
     "erp_states_for",
     "idempotency_key_for",
     "prepare_after_approval",
+    "process_ready",
     "retry_send",
+    "send_process_if_ready",
     "state_of",
 ]

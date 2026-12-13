@@ -22,6 +22,7 @@ from orchestrator.models import TaskExecution
 
 from documents.models import Document
 from documents.services.erp_check import (
+    AWAITING_PAYMENT,
     COMPLIANT,
     NON_COMPLIANT,
     NOT_APPLICABLE,
@@ -431,7 +432,13 @@ _CHECKED_STATUSES = frozenset(
         Document.Status.ERP_FAILED,
     }
 )
-_STATUS_BY_CHECK = {COMPLIANT: "OK", NON_COMPLIANT: "ERROR", NOT_APPLICABLE: "SKIPPED"}
+# AWAITING_PAYMENT: dados conferidos, a despesa espera o match confirmado em Pagamentos.
+_STATUS_BY_CHECK = {
+    COMPLIANT: "OK",
+    NON_COMPLIANT: "ERROR",
+    NOT_APPLICABLE: "SKIPPED",
+    AWAITING_PAYMENT: "PENDING",
+}
 
 
 def build_pipeline_detail(document: Document) -> dict[str, Any]:
@@ -498,7 +505,8 @@ def build_pipeline_detail(document: Document) -> dict[str, Any]:
     # estática (sem TaskExecution própria). Depois da aprovação ela mostra a
     # conferência local contra o que a despesa do Superlógica exige
     # (erp_check, só leitura): "OK" se passa, "ERROR" se falta algo, "SKIPPED"
-    # se o documento não gera despesa própria. ERP_FAILED continua erro. "OK"
+    # se o documento não gera despesa própria, "PENDING" (com o check) se só falta
+    # o match de pagamento confirmado. ERP_FAILED continua erro. "OK"
     # não garante que o ERP aceite: fornecedor e duplicidade só ele confere.
     classification_status = "PENDING"
     check = None

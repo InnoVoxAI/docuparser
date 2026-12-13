@@ -86,6 +86,8 @@ const ERP_CHECK_MESSAGES: Record<string, string> = {
     supplier_tax_id_invalid: 'O CNPJ ou CPF do fornecedor está ausente ou é inválido. Corrija o campo destacado.',
     amount_missing: 'O valor está ausente. Preencha o campo de valor destacado.',
     due_date_missing: 'A data de vencimento está ausente. Preencha o vencimento.',
+    payment_process_missing:
+        'A despesa só vai ao Superlógica pelo processo de pagamento: confirme o match da nota fiscal com os boletos em Pagamentos.',
     'due_date_missing.payment_process':
         'A nota fiscal não traz vencimento. Confirme o processo de pagamento da nota com o boleto, em Pagamentos.',
     amounts_diverge: 'A soma dos boletos é diferente do valor da nota. Corrija o valor da nota ou os boletos.',

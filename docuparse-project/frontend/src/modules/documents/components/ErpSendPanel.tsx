@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Alert } from '../../../shared/components'
 import { ERP_STATE_LABELS, erpStateTone, formatClock } from '../erp'
 import { useErpActions, useErpDetail } from '../hooks/useErp'
-import type { ErpDetail } from '../schemas/erp'
+import type { ErpAttachments, ErpDetail } from '../schemas/erp'
 import { ErpConfirmDialog } from './ErpConfirmDialog'
 import { ErpSummary } from './ErpSummary'
 
@@ -17,9 +17,31 @@ function RetryHint({ detail }: { detail: ErpDetail }) {
     )
 }
 
+function AttachmentsNotice({ attachments }: { attachments: ErpAttachments | null }) {
+    if (!attachments) return null
+    if (attachments.status === 'ok') {
+        return <p className="text-xs text-emerald-800">Nota fiscal e boletos anexados como comprovante.</p>
+    }
+    return (
+        <Alert tone="warning">
+            {attachments.status === 'failed'
+                ? 'A despesa foi lançada, mas os comprovantes não foram anexados:'
+                : 'A despesa foi lançada, mas algum comprovante não foi anexado:'}
+            <ul className="mt-1 list-disc pl-5">
+                {attachments.skipped.map((item) => (
+                    <li key={item.document_id}>{item.reason}</li>
+                ))}
+            </ul>
+            <span className="text-xs">Anexe o que faltou direto no Superlógica.</span>
+        </Alert>
+    )
+}
+
 /**
- * Lançamento da despesa no ERP. O analista vê o resumo, confirma o envio e, se a
- * falha for passageira, tenta de novo. Só aparece quando há algo a mostrar.
+ * Lançamento da despesa no ERP. A despesa é do processo de pagamento e sai sozinha
+ * quando o match é confirmado com tudo aprovado; aqui o analista acompanha, envia de
+ * novo depois de uma correção ou simulação e, se a falha for passageira, tenta de
+ * novo. No boleto do processo mostra a despesa da nota, sem ações.
  */
 export function ErpSendPanel({
     documentId,
@@ -47,6 +69,18 @@ export function ErpSendPanel({
                 </span>
             </div>
             <div className="space-y-3 p-3">
+                {detail.invoice_id ? (
+                    <p className="text-sm text-zinc-600">
+                        Este boleto é parcela da despesa da nota fiscal do processo de pagamento: o envio é feito pela
+                        nota.
+                    </p>
+                ) : null}
+                {detail.state === 'awaiting_payment' ? (
+                    <p className="text-sm text-zinc-600">
+                        A despesa vai ao Superlógica pelo processo de pagamento, com a nota e os boletos anexados,
+                        quando o match for confirmado em Pagamentos e todos os documentos estiverem aprovados.
+                    </p>
+                ) : null}
                 {detail.state === 'blocked' ? (
                     <Alert tone="error">
                         <strong>Corrija antes de enviar:</strong>
@@ -60,7 +94,10 @@ export function ErpSendPanel({
                 {detail.summary ? <ErpSummary summary={detail.summary} /> : null}
                 {detail.state === 'sending' ? <p className="text-sm text-zinc-600">Enviando ao ERP...</p> : null}
                 {detail.state === 'sent' ? (
-                    <p className="text-sm text-emerald-800">Despesa lançada no ERP (id {detail.external_id}).</p>
+                    <>
+                        <p className="text-sm text-emerald-800">Despesa lançada no ERP (id {detail.external_id}).</p>
+                        <AttachmentsNotice attachments={detail.attachments} />
+                    </>
                 ) : null}
                 {detail.state === 'dry_run' ? (
                     <p className="text-sm text-zinc-600">Simulação concluída: nada foi enviado ao ERP.</p>

@@ -3,9 +3,10 @@
 Só leitura do banco local: nenhuma rede. O que depende do ERP (fornecedor, despesa já
 lançada) é resolvido depois, no conector.
 
-Quem gera a despesa: uma nota fiscal (com o vencimento e as parcelas vindos dos
-boletos do processo de pagamento confirmado) ou um boleto avulso. Um boleto que já
-pertence a um processo confirmado não gera despesa própria, para não lançar duas vezes.
+Quem gera a despesa é o processo de pagamento confirmado, pela sua nota fiscal: os
+boletos dão o vencimento e as parcelas, e os PDFs da nota e dos boletos vão anexados.
+Um boleto nunca gera despesa própria (no processo, a nota o lança; fora dele, ainda
+não se sabe se a nota vem), e uma nota sem processo confirmado espera o match.
 """
 
 from __future__ import annotations
@@ -54,6 +55,16 @@ class Installment:
 
 
 @dataclass(frozen=True)
+class Attachment:
+    """PDF de um documento do processo, anexado à despesa como comprovante."""
+
+    document_id: str
+    file_uri: str
+    filename: str
+    content_type: str
+
+
+@dataclass(frozen=True)
 class ExpenseDraft:
     document_id: str
     kind: str
@@ -70,6 +81,8 @@ class ExpenseDraft:
     competence: str = ""
     document_number: str = ""
     description: str = ""
+    # Comprovantes: não entram no `fingerprint` (não mudam o que é lançado).
+    attachments: tuple[Attachment, ...] = ()
     due_dates: list[date] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -87,6 +100,7 @@ class ExpenseDraft:
                 {"due_date": i.due_date.isoformat(), "amount": f"{i.amount:.2f}"}
                 for i in self.installments
             ],
+            "attachments": [a.filename for a in self.attachments],
         }
 
     def fingerprint(self) -> str:
@@ -269,6 +283,40 @@ def _boleto_installment(
     return Installment(amount, due)
 
 
+PAYMENT_PROCESS_MISSING = "payment_process_missing"
+
+
+def _payment_process_missing(document: Document) -> ExportError:
+    """A despesa só vai ao ERP pelo processo de pagamento confirmado."""
+    return ExportError(
+        PAYMENT_PROCESS_MISSING,
+        "A despesa só vai ao Superlógica pelo processo de pagamento: confirme o "
+        "match da nota fiscal com os boletos em Pagamentos.",
+        fix=FIX_PAYMENT_PROCESS,
+        document_id=str(document.id),
+    )
+
+
+def _confirmed_boletos(invoice: Document) -> list[Document]:
+    process = (
+        PaymentProcess.objects.filter(
+            invoice=invoice, status=PaymentProcess.Status.CONFIRMED
+        )
+        .prefetch_related("boletos")
+        .first()
+    )
+    return list(process.boletos.all()) if process else []
+
+
+def _attachment(document: Document) -> Attachment:
+    return Attachment(
+        document_id=str(document.id),
+        file_uri=document.file_uri,
+        filename=document.original_filename or f"{document.id}.pdf",
+        content_type=document.content_type or "application/pdf",
+    )
+
+
 def _installments(
     document: Document,
     kind: str,
@@ -291,24 +339,9 @@ def _installments(
             return []
         return [Installment(amount, due)] if amount is not None else []
 
-    process = (
-        PaymentProcess.objects.filter(
-            invoice=document, status=PaymentProcess.Status.CONFIRMED
-        )
-        .prefetch_related("boletos")
-        .first()
-    )
-    boletos = list(process.boletos.all()) if process else []
+    boletos = _confirmed_boletos(document)
     if not boletos:
-        errors.append(
-            ExportError(
-                "due_date_missing",
-                "A nota fiscal não traz vencimento. Confirme o processo de pagamento "
-                "com o boleto antes de enviar ao ERP.",
-                fix=FIX_PAYMENT_PROCESS,
-                document_id=str(document.id),
-            )
-        )
+        errors.append(_payment_process_missing(document))
         return []
     installments = [
         item
@@ -383,6 +416,10 @@ def build_draft(document: Document) -> ExpenseDraft:
         )
 
     installments = _installments(document, kind, fields, amount, errors)
+    if kind == "boleto":
+        # Os campos do boleto foram conferidos acima (eles viram a parcela da nota),
+        # mas o boleto sozinho não vai ao ERP.
+        errors.append(_payment_process_missing(document))
     if errors:
         raise DraftInvalid(errors)
 
@@ -405,4 +442,7 @@ def build_draft(document: Document) -> ExpenseDraft:
             fields.get("numero_nota" if is_invoice else "numero_documento")
         ),
         description=_text(fields.get("descricao_servico"))[:200] if is_invoice else "",
+        attachments=tuple(
+            _attachment(item) for item in [document, *_confirmed_boletos(document)]
+        ),
     )

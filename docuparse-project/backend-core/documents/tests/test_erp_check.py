@@ -51,13 +51,24 @@ class ErpCheckTestCase(ErpFlowTestCase):
 
 
 class CheckEndpointTests(ErpCheckTestCase):
-    def test_a_compliant_boleto_passes_with_the_summary(self):
+    def test_a_compliant_payment_process_passes_with_the_summary(self):
         body = self.check()
         assert body["status"] == "compliant"
-        assert body["kind"] == "boleto"
+        assert body["kind"] == "invoice"
         assert body["errors"] == []
         assert body["summary"]["amount"] == "1000.00"
         assert body["can_correct"] is True
+
+    def test_a_correct_document_without_a_confirmed_match_awaits_payment(self):
+        for fields in (boleto_fields(numero_documento="B-7"), invoice_fields()):
+            with self.subTest(fields=sorted(fields)):
+                document = make_document(self.world, fields)
+                body = self.check(document)
+                assert body["status"] == "awaiting_payment"
+                assert [e["code"] for e in body["errors"]] == [
+                    "payment_process_missing"
+                ]
+                assert body["errors"][0]["fix"] == "payment_process"
 
     def test_it_does_not_need_approval(self):
         self.set_status(Document.Status.VALIDATION_PENDING)
@@ -76,6 +87,7 @@ class CheckEndpointTests(ErpCheckTestCase):
             "account_missing",
             "supplier_tax_id_invalid",
             "due_date_missing",
+            "payment_process_missing",
         }
         assert by_code["account_missing"]["fix"] == "ledger_account"
         assert by_code["supplier_tax_id_invalid"]["fields"] == ["cnpj_cpf_beneficiario"]
@@ -130,19 +142,25 @@ class CheckEndpointTests(ErpCheckTestCase):
             format="json",
         )
         assert response.status_code == 201, response.content
-        assert self.check(document)["status"] == "compliant"
+        # Os dados conferem; só falta o match de pagamento confirmado.
+        assert self.check(document)["status"] == "awaiting_payment"
 
     def test_the_erp_status_errors_carry_the_location_too(self):
-        document = make_document(self.world, boleto_fields(data_vencimento=""))
+        # O erro da despesa da nota está no boleto do processo: aponta para ele.
+        fields = self.boleto.extraction_result.fields
+        fields["data_vencimento"] = {"value": "", "confidence": 1.0}
+        self.boleto.extraction_result.fields = fields
+        self.boleto.extraction_result.save()
         self.use_mode()
         ERPIntegrationAttempt.objects.create(
-            document=document,
+            document=self.document,
             idempotency_key="k-pending",
             status=Status.PENDING_CONFIRMATION,
         )
-        body = self.client.get(reverse("document-erp", args=[document.id])).json()
+        body = self.client.get(reverse("document-erp", args=[self.document.id])).json()
         assert body["state"] == "blocked"
         assert body["errors"][0]["fields"] == ["data_vencimento"]
+        assert body["errors"][0]["document_id"] == str(self.boleto.id)
 
 
 class CorrectionLockTests(ErpCheckTestCase):
@@ -246,7 +264,15 @@ class PipelineClassificationStepTests(ErpCheckTestCase):
         broken = make_document(self.world, boleto_fields(valor_boleto=""))
         step = self.step(broken)
         assert step["status"] == "ERROR"
-        assert [e["code"] for e in step["check"]["errors"]] == ["amount_missing"]
+        assert [e["code"] for e in step["check"]["errors"]] == [
+            "amount_missing",
+            "payment_process_missing",
+        ]
+
+        waiting = make_document(self.world, invoice_fields(numero_nota="77"))
+        step = self.step(waiting)
+        assert step["status"] == "PENDING"
+        assert step["check"]["status"] == "awaiting_payment"
 
         other = make_document(self.world, {"nome": "contrato"})
         assert self.step(other)["status"] == "SKIPPED"

@@ -11,6 +11,16 @@ export const erpSummarySchema = z.object({
     account: z.string(),
     amount: z.string(),
     installments: z.array(installmentSchema),
+    // PDFs da nota e dos boletos que vão anexados à despesa como comprovante.
+    attachments: z.array(z.string()).default([]),
+})
+
+/** O que aconteceu com os comprovantes de uma despesa enviada. Falha aqui não desfaz
+ * a despesa: ela fica no ERP sem o anexo que faltou. */
+export const erpAttachmentsSchema = z.object({
+    status: z.enum(['ok', 'partial', 'failed']),
+    attached: z.array(z.string()).default([]),
+    skipped: z.array(z.object({ document_id: z.string(), reason: z.string() })).default([]),
 })
 
 /** Um problema para lançar a despesa, com onde corrigir: um erro da nota pode vir
@@ -45,13 +55,17 @@ export const erpDetailSchema = z.object({
     can_correct: z.boolean().optional(),
     // O backend diz se este usuário tem a permissão de enviar ao ERP.
     can_send: z.boolean(),
+    // Boleto de processo confirmado: a despesa é da nota (este id), sem ações aqui.
+    invoice_id: z.string().default(''),
+    attachments: erpAttachmentsSchema.nullable().default(null),
 })
 
 /** Conferência local contra o que a despesa do Superlógica exige (só leitura). */
 export const erpCheckSchema = z.object({
     document_id: z.string(),
     kind: z.enum(['invoice', 'boleto']).nullable(),
-    status: z.enum(['compliant', 'non_compliant', 'not_applicable']),
+    // awaiting_payment: dados conferidos, só falta o match confirmado em Pagamentos.
+    status: z.enum(['compliant', 'non_compliant', 'not_applicable', 'awaiting_payment']),
     errors: z.array(erpIssueSchema),
     summary: erpSummarySchema.nullable(),
     can_correct: z.boolean(),
@@ -62,3 +76,4 @@ export type ErpIssue = z.infer<typeof erpIssueSchema>
 export type ErpCheck = z.infer<typeof erpCheckSchema>
 export type ErpSummary = z.infer<typeof erpSummarySchema>
 export type ErpDetail = z.infer<typeof erpDetailSchema>
+export type ErpAttachments = z.infer<typeof erpAttachmentsSchema>

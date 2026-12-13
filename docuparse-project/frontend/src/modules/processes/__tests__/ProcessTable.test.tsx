@@ -48,7 +48,7 @@ describe('ProcessTable', () => {
                 onToggleSort={vi.fn()}
             />,
         )
-        expect(screen.getByTitle('Lançamento no ERP')).toHaveTextContent('ERP: Aguardando confirmação')
+        expect(screen.getByTitle('Lançamento no ERP')).toHaveTextContent('ERP: Aguardando envio')
     })
 
     it('não mostra o selo de ERP quando não há lançamento ou o backend não informa', () => {

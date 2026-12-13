@@ -47,19 +47,13 @@ def publish_erp_integration_requested(
             "request_payload": _canonical_payload(document, tenant_slug),
         },
     )
-    if attempt.status != ERPIntegrationAttempt.Status.REQUESTED:
+    if (
+        attempt.status != ERPIntegrationAttempt.Status.REQUESTED
+        or attempt.connector != connector
+    ):
         attempt.status = ERPIntegrationAttempt.Status.REQUESTED
-        attempt.save(update_fields=["status", "updated_at"])
-
-    export_path = None
-    if integration_settings.approved_export_enabled:
-        export_path = export_approved_document_json(
-            document,
-            attempt.request_payload,
-            tenant_slug=tenant_slug,
-            export_root=integration_settings.approved_export_dir or None,
-            export_format=integration_settings.approved_export_format,
-        )
+        attempt.connector = connector
+        attempt.save(update_fields=["status", "connector", "updated_at"])
 
     event = ERPIntegrationRequestedEvent(
         event_id=uuid4(),
@@ -74,9 +68,6 @@ def publish_erp_integration_requested(
             "idempotency_key": idempotency_key,
             "metadata": {
                 "attempt_id": str(attempt.id),
-                "approved_export_enabled": integration_settings.approved_export_enabled,
-                "approved_export_path": str(export_path) if export_path else "",
-                "approved_export_format": integration_settings.approved_export_format,
             },
         },
     ).model_dump(mode="json")
@@ -97,9 +88,29 @@ def publish_erp_integration_requested(
         document_id=str(document.id),
         correlation_id=str(document.correlation_id),
         event_type="erp.integration.requested",
-        approved_export_path=str(export_path) if export_path else "",
     )
     return event
+
+
+def export_approved_if_enabled(document: Document) -> str:
+    """JSON do documento aprovado no diretório de exportação, se o tenant ligou.
+
+    Vale para todo documento aprovado, com ou sem despesa no ERP (antes ia junto do
+    pedido de integração, que agora é só do processo de pagamento). Devolve o caminho
+    gravado, ou "" quando desligado.
+    """
+    integration_settings = _integration_settings(document)
+    if not integration_settings.approved_export_enabled:
+        return ""
+    tenant_slug = _current_tenant_slug()
+    path = export_approved_document_json(
+        document,
+        _canonical_payload(document, tenant_slug),
+        tenant_slug=tenant_slug,
+        export_root=integration_settings.approved_export_dir or None,
+        export_format=integration_settings.approved_export_format,
+    )
+    return str(path)
 
 
 def _enqueue_erp_dispatch(document: Document, event: dict) -> None:

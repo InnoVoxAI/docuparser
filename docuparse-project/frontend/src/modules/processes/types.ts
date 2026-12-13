@@ -147,7 +147,8 @@ export interface ProcessStep {
 
 /** Resumo da conferência que a caixa "Classificação" precisa. */
 export interface StepErpCheck {
-    status: 'compliant' | 'non_compliant' | 'not_applicable'
+    /** awaiting_payment: dados conferidos, a despesa espera o match em Pagamentos. */
+    status: 'compliant' | 'non_compliant' | 'not_applicable' | 'awaiting_payment'
     errors: { code: string }[]
 }
 

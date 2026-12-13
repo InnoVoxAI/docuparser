@@ -31,8 +31,34 @@ from erp_export.draft import ExpenseDraft
 
 CONTRACT_VERIFIED = False
 
-# Único endpoint de escrita que o conector pode chamar (ver writer.ALLOWED_WRITES).
+# Endpoints de escrita que o conector pode chamar (ver writer.ALLOWED_WRITES).
 EXPENSE_PATH = "despesas"
+
+# Comprovantes da despesa, em dois passos (documentação "Documentos e Arquivos > Salvar
+# novo arquivo" e "Despesas > Anexar arquivos", conferida em 2026-12-12; caminho testado
+# por roteiro em 2026-12-03): `POST arquivos/` multipart devolve `id_arquivo_arq`;
+# `POST despesas/anexar` liga os arquivos à despesa pela query string. Os anexos se
+# somam a cada chamada: anexar duas vezes duplica.
+FILE_UPLOAD_PATH = "arquivos"
+ATTACH_PATH = "despesas/anexar"
+FILE_FIELD = "ARQUIVO"
+FILE_TYPE_KEY = "FL_TIPO_ARQ"
+# 9 = "Despesas anexo".
+FILE_TYPE_EXPENSE = "9"
+# "ID do contato responsável por este arquivo": o fornecedor da despesa.
+FILE_RESPONSIBLE_KEY = "ID_RESPONSAVEL_ARQ"
+FILE_ID_KEY = "id_arquivo_arq"
+ATTACH_EXPENSE_KEY = "ID_DESPESA_DES"
+# Limite da API por arquivo.
+MAX_FILE_BYTES = 15 * 1024 * 1024
+
+
+def attach_query(expense_id: str, file_ids: list[str]) -> dict[str, str]:
+    """Query string de `despesas/anexar`: `ARQUIVOS[n][ID_ARQUIVO_ARQ]`."""
+    query = {ATTACH_EXPENSE_KEY: expense_id}
+    for index, file_id in enumerate(file_ids):
+        query[f"ARQUIVOS[{index}][ID_ARQUIVO_ARQ]"] = file_id
+    return query
 
 # Leitura de fornecedores, verificada com GET em 2026-12-02: `pesquisa` aceita o CNPJ
 # ou CPF (com ou sem pontuação) e devolve o fornecedor. O fornecedor é um contato: o id

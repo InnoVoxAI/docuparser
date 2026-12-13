@@ -1,4 +1,5 @@
-"""Fluxo do analista para lançar a despesa no ERP: aprovar, confirmar, falhar e reenviar.
+"""Lançamento da despesa no ERP pelo processo de pagamento: aprovar os documentos,
+confirmar o match (que envia), falhar, corrigir e reenviar.
 
 Nenhum teste fala com o Superlógica: o conftest de `erp_export/tests` bloqueia HTTP
 real, e as chamadas passam por sessões falsas.
@@ -27,8 +28,12 @@ from erp_export.tests.helpers import (
     SANDBOX_HOST,
     SANDBOX_URL,
     SUPPLIER_CNPJ,
+    FakeResponse,
     FakeSession,
+    FakeStorage,
     boleto_fields,
+    confirm_payment,
+    invoice_fields,
     make_document,
     make_settings,
     make_world,
@@ -48,10 +53,11 @@ from documents.models import (
     DocumentEvent,
     ERPIntegrationAttempt,
     IntegrationSettings,
+    PaymentProcess,
     ValidationDecision,
 )
 from documents.services import erp_retry
-from documents.services.erp_flow import prepare_after_approval
+from documents.services.erp_flow import prepare_after_approval, send_process_if_ready
 from documents.services.erp_retry import FINGERPRINT_KEY, STARTED_KEY
 from documents.services.event_consumers import consume_erp_integration_requested
 
@@ -87,13 +93,27 @@ class ErpFlowTestCase(TenantAPITestCase):
         os.environ.pop(LIVE_WRITES_ENV, None)
 
         self.world = make_world()
-        self.document = make_document(self.world, boleto_fields())
+        # A despesa é do processo: a nota (self.document) a lança com o boleto.
+        self.document = make_document(self.world, invoice_fields(), filename="nota.pdf")
+        self.boleto = make_document(self.world, boleto_fields(), filename="boleto.pdf")
+        self.process = confirm_payment(self.document, self.boleto)
         self.read_session = FakeSession(
             {("GET", "fornecedores"): [SUPPLIER_ROW], ("GET", "despesas"): []}
         )
+        files = iter(range(1, 100))
         self.write_session = FakeSession(
-            {("POST", "despesas"): [{"id_despesa_des": "9001"}]}
+            {
+                ("POST", "despesas"): [{"id_despesa_des": "9001"}],
+                ("POST", "arquivos"): lambda **kw: FakeResponse(
+                    200,
+                    [{"status": "200", "data": {"id_arquivo_arq": f"f{next(files)}"}}],
+                ),
+                ("POST", "anexar"): [{"status": "200", "msg": "Sucesso."}],
+            }
         )
+        storage = patch("erp_export.connector.get_storage", return_value=FakeStorage())
+        storage.start()
+        self.addCleanup(storage.stop)
         self.dispatched: list[dict] = []
 
     # --- infraestrutura -------------------------------------------------
@@ -152,6 +172,19 @@ class ErpFlowTestCase(TenantAPITestCase):
             item.start()
             self.addCleanup(item.stop)
 
+    def send(self) -> bool:
+        """O que confirmar o match (ou a última aprovação) faz: envia a despesa."""
+        return send_process_if_ready(self.process)
+
+    def expense_posts(self) -> list[dict]:
+        return [c for c in self.write_session.posts() if c["path"] == "despesas"]
+
+    def set_field(self, document, name, value):
+        fields = document.extraction_result.fields
+        fields[name] = {"value": value, "confidence": 1.0}
+        document.extraction_result.fields = fields
+        document.extraction_result.save()
+
     def confirm(self, document=None):
         return self.client.post(
             reverse("document-erp-confirm", args=[(document or self.document).id])
@@ -179,105 +212,237 @@ class ErpFlowTestCase(TenantAPITestCase):
         )
 
 
-class ApprovalGatingTests(ErpFlowTestCase):
-    def test_disabled_keeps_the_existing_behavior(self):
-        make_settings(Mode.DISABLED)
-        self.run_inline()
-        prepare_after_approval(self.document)
-        assert self.attempt().status == Status.REQUESTED
-        assert self.reload().status == Document.Status.ERP_INTEGRATION_REQUESTED
-        assert self.dispatched == []  # nada é disparado no modo padrão
+class SendTriggerTests(ErpFlowTestCase):
+    """Nada vai ao ERP documento a documento: só o processo de pagamento confirmado,
+    com a nota e todos os boletos aprovados."""
 
-    def test_sandbox_waits_for_the_analyst_instead_of_sending(self):
+    def lone(self, fields):
+        return make_document(self.world, fields, filename="avulso.pdf")
+
+    def test_approving_a_lone_boleto_sends_nothing(self):
         self.use_mode()
         self.run_inline()
-        prepare_after_approval(self.document)
-        assert self.attempt().status == Status.PENDING_CONFIRMATION
-        assert self.reload().status == Document.Status.APPROVED
+        boleto = self.lone(boleto_fields(numero_documento="B-9"))
+        prepare_after_approval(boleto)
+        assert not ERPIntegrationAttempt.objects.filter(document=boleto).exists()
         assert self.dispatched == []
-        assert self.write_session.calls == []
+        body = self.erp(boleto)
+        assert body["state"] == "awaiting_payment"
+        assert body["can_confirm"] is False
+        response = self.confirm(boleto)
+        assert response.status_code == 409
+        assert response.json()["code"] == "payment_process_missing"
 
-    def test_mock_still_integrates_on_approval_and_reaches_erp_sent(self):
-        make_settings(Mode.MOCK)
-        self.run_inline()
-        prepare_after_approval(self.document)
-        document = self.reload()
-        assert document.status == Document.Status.ERP_SENT
-        assert self.attempt().external_id.startswith("mock-")
-        assert self.write_session.calls == [] and self.read_session.calls == []
-
-    def test_approving_through_the_validation_endpoint_follows_the_mode(self):
+    def test_an_invoice_without_a_match_waits_for_it(self):
         self.use_mode()
         self.run_inline()
-        self.document.status = Document.Status.VALIDATION_PENDING
-        self.document.save()
+        invoice = self.lone(invoice_fields(numero_nota="999"))
+        prepare_after_approval(invoice)
+        assert self.dispatched == []
+        assert self.erp(invoice)["state"] == "awaiting_payment"
+
+    def test_approving_the_last_document_of_a_confirmed_process_sends_it(self):
+        self.use_mode()
+        self.run_inline()
+        Document.objects.filter(pk=self.boleto.pk).update(
+            status=Document.Status.VALIDATION_PENDING
+        )
+        prepare_after_approval(self.document)  # a nota sozinha não basta
+        assert self.dispatched == []
+        assert self.erp()["state"] == "awaiting_payment"
+
         response = self.client.post(
-            reverse("document-validate", args=[self.document.id]),
+            reverse("document-validate", args=[self.boleto.id]),
             {"decision": ValidationDecision.Decision.APPROVED},
             format="json",
         )
         assert response.status_code == 201, response.content
-        assert self.attempt().status == Status.PENDING_CONFIRMATION
+        assert self.reload().status == Document.Status.ERP_SENT
+        assert len(self.expense_posts()) == 1
+
+    def test_confirming_the_match_sends_the_expense_with_both_pdfs(self):
+        self.use_mode()
+        self.run_inline()
+        self.process.status = PaymentProcess.Status.PENDING
+        self.process.save()
+        response = self.client.post(
+            reverse("payment-process-confirm", args=[self.process.id])
+        )
+        assert response.status_code == 200, response.content
+        assert self.reload().status == Document.Status.ERP_SENT
+        attempt = self.attempt()
+        assert attempt.external_id == "9001"
+        assert attempt.response_payload["attachments"]["status"] == "ok"
+        paths = [c["path"] for c in self.write_session.posts()]
+        assert paths == ["despesas", "arquivos", "arquivos", "anexar"]
+
+    def test_confirming_the_match_before_the_approvals_sends_nothing_yet(self):
+        self.use_mode()
+        self.run_inline()
+        Document.objects.filter(pk=self.boleto.pk).update(
+            status=Document.Status.VALIDATION_PENDING
+        )
+        assert self.send() is False
         assert self.dispatched == []
+
+    def test_the_boleto_shows_the_expense_of_its_invoice_without_actions(self):
+        self.use_mode()
+        self.run_inline()
+        self.send()
+        body = self.erp(self.boleto)
+        assert body["state"] == "sent"
+        assert body["invoice_id"] == str(self.document.id)
+        assert body["can_confirm"] is False and body["can_retry"] is False
+        response = self.confirm(self.boleto)
+        assert response.status_code == 409
+        assert response.json()["code"] == "covered_by_invoice"
+        rows = self.client.get(reverse("processes-dashboard")).json()["results"]
+        states = {row["id"]: row["erp_state"] for row in rows}
+        assert states[str(self.boleto.id)] == "sent"
+
+    def test_a_pending_expense_with_problems_waits_for_the_correction(self):
+        self.use_mode()
+        self.run_inline()
+        self.document.condominium = None
+        self.document.save()
+        assert self.send() is False
+        assert self.dispatched == []
+        body = self.erp()
+        assert body["state"] == "blocked"
+        assert body["errors"][0]["code"] == "condominium_missing"
+
+        self.document.condominium = self.world["condominium"]
+        self.document.save()
+        assert self.erp()["can_confirm"] is True
+        assert self.confirm().status_code == 202
+        assert self.reload().status == Document.Status.ERP_SENT
+
+    def test_disabled_requests_but_never_dispatches(self):
+        make_settings(Mode.DISABLED)
+        self.run_inline()
+        self.send()
+        assert self.attempt().status == Status.REQUESTED
+        assert self.reload().status == Document.Status.ERP_INTEGRATION_REQUESTED
+        assert self.dispatched == []
+
+    def test_mock_reaches_erp_sent_without_the_network(self):
+        make_settings(Mode.MOCK)
+        self.run_inline()
+        self.send()
+        assert self.reload().status == Document.Status.ERP_SENT
+        assert self.attempt().external_id.startswith("mock-")
+        assert self.write_session.calls == [] and self.read_session.calls == []
+
+    def test_a_sent_invoice_does_not_take_new_boletos(self):
+        self.use_mode()
+        self.run_inline()
+        self.send()
+        late = make_document(self.world, boleto_fields(numero_documento="B-2"))
+        pending = PaymentProcess.objects.create(invoice=self.document)
+        pending.boletos.set([late])
+        response = self.client.post(
+            reverse("payment-process-confirm", args=[pending.id])
+        )
+        assert response.status_code == 409, response.content
+        assert response.json()["code"] == "invoice_already_sent"
+        assert len(self.expense_posts()) == 1
+
+    def test_pagamentos_shows_where_the_expense_of_each_process_is(self):
+        self.use_mode()
+        self.run_inline()
+        url = reverse("payment-process-detail", args=[self.process.id])
+        assert self.client.get(url).json()["erp_state"] == "none"
+        self.send()
+        assert self.client.get(url).json()["erp_state"] == "sent"
+
+    def test_a_boleto_sent_alone_before_this_flow_is_not_merged_again(self):
+        self.use_mode()
+        self.run_inline()
+        old = make_document(self.world, boleto_fields(numero_documento="B-old"))
+        ERPIntegrationAttempt.objects.create(
+            document=old, idempotency_key="legacy", status=Status.SENT
+        )
+        invoice = make_document(self.world, invoice_fields(numero_nota="555"))
+        pending = PaymentProcess.objects.create(invoice=invoice)
+        pending.boletos.set([old])
+        response = self.client.post(
+            reverse("payment-process-confirm", args=[pending.id])
+        )
+        assert response.status_code == 409
+        assert response.json()["code"] == "boleto_already_sent"
 
 
 class ConfirmTests(ErpFlowTestCase):
+    """Envio manual pela nota: depois de uma simulação, de uma correção ou de uma
+    falha que pediu correção. O primeiro envio é o do match."""
+
     def setUp(self):
         super().setUp()
-        self.use_mode()
+        self.use_mode(dry_run=True)
         self.run_inline()
-        prepare_after_approval(self.document)
+        self.send()  # simulação: nada foi ao ERP
 
-    def test_confirming_sends_and_records_who_and_when(self):
+    def go_live(self):
+        self.use_mode(dry_run=False)
+
+    def test_the_first_send_comes_from_the_match_as_a_dry_run(self):
+        assert self.attempt().status == Status.DRY_RUN
+        assert self.reload().status == Document.Status.APPROVED
+        assert self.write_session.calls == [] and self.read_session.calls == []
+        dry = self.events("erp.dry_run").get()
+        assert dry.payload["data"]["preview"]["amount"] == "1000.00"
+        assert dry.payload["data"]["preview"]["attachments"] == ["nota.pdf", "boleto.pdf"]
+        validate_event(dry.payload)
+
+    def test_the_summary_before_sending_shows_what_will_be_launched(self):
+        body = self.erp()
+        assert body["state"] == "dry_run"
+        assert body["can_confirm"] is True
+        summary = body["summary"]
+        assert summary["condominium"] == "Edifício Exemplo"
+        assert summary["account"].startswith("2.1.02")
+        assert summary["amount"] == "1000.00"
+        assert summary["installments"] == [
+            {"due_date": "2026-07-20", "amount": "1000.00"}
+        ]
+
+    def test_sending_records_who_and_when(self):
+        self.go_live()
         response = self.confirm()
         assert response.status_code == 202, response.content
         assert self.reload().status == Document.Status.ERP_SENT
-        attempt = self.attempt()
-        assert attempt.status == Status.SENT
-        assert attempt.external_id == "9001"
-        assert len(self.write_session.posts()) == 1
-
+        assert self.attempt().external_id == "9001"
+        assert len(self.expense_posts()) == 1
         recorded = self.events("erp.send.confirmed").get()
         assert recorded.payload["data"]["confirmed_by"] == "sender@erp.test"
-        assert recorded.occurred_at is not None
-        validate_event(recorded.payload)  # respeita o contrato
+        validate_event(recorded.payload)
 
-    def test_a_confirmed_send_is_visible_in_the_document_detail_and_the_dashboard(self):
+    def test_a_sent_expense_is_visible_in_the_document_detail_and_the_dashboard(self):
+        self.go_live()
         self.confirm()
         detail = self.client.get(
             reverse("document-detail", args=[self.document.id])
         ).json()
         assert detail["erp"]["state"] == "sent"
         assert detail["erp"]["external_id"] == "9001"
+        assert self.erp()["attachments"]["status"] == "ok"
         rows = self.client.get(reverse("processes-dashboard")).json()["results"]
         assert {row["id"]: row["erp_state"] for row in rows}[
             str(self.document.id)
         ] == "sent"
 
-    def test_dry_run_confirmation_sends_nothing_and_leaves_the_document_approved(self):
-        self.use_mode(dry_run=True)
-        response = self.confirm()
-        assert response.status_code == 202
-        assert self.reload().status == Document.Status.APPROVED
-        assert self.attempt().status == Status.DRY_RUN
-        assert self.write_session.calls == [] and self.read_session.calls == []
-        dry = self.events("erp.dry_run").get()
-        assert dry.payload["data"]["preview"]["amount"] == "1000.00"
-        validate_event(dry.payload)
-        assert self.erp()["state"] == "dry_run"
-
-    def test_confirming_twice_never_posts_twice(self):
+    def test_sending_twice_never_posts_twice(self):
+        self.go_live()
         self.confirm()
         again = self.confirm()
         assert again.status_code == 409
         assert again.json()["code"] == "already_sent"
-        assert len(self.write_session.posts()) == 1
+        assert len(self.expense_posts()) == 1
 
-    def test_user_without_the_permission_cannot_confirm_or_retry(self):
+    def test_user_without_the_permission_cannot_send_or_retry(self):
         self.authenticate("reviewer")  # documents.validate, mas sem erp.send
         assert self.confirm().status_code == 403
         assert self.retry().status_code == 403
-        assert self.attempt().status == Status.PENDING_CONFIRMATION
         assert self.write_session.calls == []
 
     def test_the_status_endpoint_only_needs_to_view(self):
@@ -302,12 +467,10 @@ class ConfirmTests(ErpFlowTestCase):
         ).json()
         assert "can_send" not in detail["erp"]
 
-    def test_invalid_document_is_refused_with_every_problem_and_nothing_is_sent(self):
-        fields = self.document.extraction_result.fields
-        fields["valor_boleto"] = {"value": "", "confidence": 1}
-        fields["data_vencimento"] = {"value": "", "confidence": 1}
-        self.document.extraction_result.fields = fields
-        self.document.extraction_result.save()
+    def test_invalid_expense_is_refused_with_every_problem_and_nothing_is_sent(self):
+        self.go_live()
+        self.set_field(self.boleto, "valor_boleto", "")
+        self.set_field(self.boleto, "data_vencimento", "")
         response = self.confirm()
         assert response.status_code == 422
         body = response.json()
@@ -316,42 +479,16 @@ class ConfirmTests(ErpFlowTestCase):
             "amount_missing",
             "due_date_missing",
         }
-        assert self.dispatched == []
         assert self.events("erp.send.confirmed").count() == 0
+        assert self.write_session.calls == []
 
-    def test_the_status_shows_why_the_document_is_blocked(self):
-        self.document.condominium = None
-        self.document.save()
-        body = self.erp()
-        assert body["state"] == "blocked"
-        assert body["can_confirm"] is False
-        assert body["errors"][0]["code"] == "condominium_missing"
-
-    def test_a_document_that_is_not_approved_cannot_be_sent(self):
-        self.document.status = Document.Status.VALIDATION_PENDING
-        self.document.save()
+    def test_a_process_with_a_document_not_approved_cannot_be_sent(self):
+        Document.objects.filter(pk=self.boleto.pk).update(
+            status=Document.Status.VALIDATION_PENDING
+        )
         response = self.confirm()
         assert response.status_code == 409
-        assert response.json()["code"] == "not_approved"
-
-    def test_confirmation_does_not_apply_in_mock_mode(self):
-        make_settings(Mode.MOCK)
-        response = self.confirm()
-        assert response.status_code == 409
-        assert response.json()["code"] == "not_required"
-
-    def test_the_summary_before_confirming_shows_what_will_be_launched(self):
-        body = self.erp()
-        assert body["state"] == "awaiting_confirmation"
-        assert body["can_confirm"] is True
-        summary = body["summary"]
-        assert summary["condominium"] == "Edifício Exemplo"
-        assert summary["supplier"] == "Fornecedor Exemplo LTDA"
-        assert summary["account"].startswith("2.1.02")
-        assert summary["amount"] == "1000.00"
-        assert summary["installments"] == [
-            {"due_date": "2026-07-20", "amount": "1000.00"}
-        ]
+        assert response.json()["code"] == "documents_pending"
 
 
 class FailureAndRetryTests(ErpFlowTestCase):
@@ -359,13 +496,12 @@ class FailureAndRetryTests(ErpFlowTestCase):
         super().setUp()
         self.use_mode()
         self.run_inline()
-        prepare_after_approval(self.document)
 
     def fail_with_a_timeout(self):
         self.write_session.routes[("POST", "despesas")] = requests.ReadTimeout(
             "sem resposta"
         )
-        assert self.confirm().status_code == 202
+        assert self.send() is True
 
     def test_a_network_failure_is_recorded_as_retryable_with_a_wait(self):
         self.fail_with_a_timeout()
@@ -399,13 +535,16 @@ class FailureAndRetryTests(ErpFlowTestCase):
         self.read_session.routes[("GET", "despesas")] = [
             expense("777", due="07/20/2026 00:00:00")
         ]
-        posts_before = len(self.write_session.posts())
+        posts_before = len(self.expense_posts())
 
         response = self.retry()
         assert response.status_code == 202, response.content
         assert self.reload().status == Document.Status.ERP_SENT
         assert self.attempt().external_id == "777"
-        assert len(self.write_session.posts()) == posts_before  # nenhuma despesa nova
+        assert len(self.expense_posts()) == posts_before  # nenhuma despesa nova
+        # A resposta perdida veio antes dos anexos: eles vão agora, para a 777.
+        attach = [c for c in self.write_session.posts() if c["path"] == "anexar"]
+        assert attach[-1]["params"]["ID_DESPESA_DES"] == "777"
         retried = self.events("erp.send.retried").get()
         assert retried.payload["data"]["confirmed_by"] == "sender@erp.test"
         validate_event(retried.payload)
@@ -417,10 +556,8 @@ class FailureAndRetryTests(ErpFlowTestCase):
 
     def test_correcting_the_document_after_a_lost_response_is_caught_end_to_end(self):
         self.fail_with_a_timeout()
-        fields = self.document.extraction_result.fields
-        fields["valor_boleto"] = {"value": "1200,00", "confidence": 1.0}
-        self.document.extraction_result.fields = fields
-        self.document.extraction_result.save()
+        self.set_field(self.document, "valor_nota", "1200,00")
+        self.set_field(self.boleto, "valor_boleto", "1200,00")
         ERPIntegrationAttempt.objects.filter(pk=self.attempt().pk).update(
             next_retry_at=timezone.now() - timedelta(seconds=1)
         )
@@ -452,7 +589,7 @@ class FailureAndRetryTests(ErpFlowTestCase):
         self.read_session.routes[
             ("GET", "fornecedores")
         ] = []  # fornecedor sem cadastro
-        assert self.confirm().status_code == 202
+        assert self.send() is True
         body = self.erp()
         assert body["state"] == "failed"
         assert body["code"] == "supplier_not_found"
@@ -463,15 +600,20 @@ class FailureAndRetryTests(ErpFlowTestCase):
         assert response.json()["code"] == "not_retryable"
         assert self.write_session.posts() == []
 
-    def test_after_correcting_a_final_failure_the_analyst_confirms_again(self):
+    def test_after_correcting_a_final_failure_the_analyst_sends_again(self):
         self.read_session.routes[("GET", "fornecedores")] = []
-        self.confirm()
+        self.send()
         self.read_session.routes[("GET", "fornecedores")] = [
             SUPPLIER_ROW
         ]  # cadastrado no ERP
         assert self.erp()["can_confirm"] is True
         assert self.confirm().status_code == 202
         assert self.reload().status == Document.Status.ERP_SENT
+
+    def test_a_failure_is_not_sent_again_by_a_new_approval(self):
+        self.read_session.routes[("GET", "fornecedores")] = []
+        self.send()
+        assert self.send() is False  # só o analista reenvia
 
     def test_a_retryable_failure_must_use_the_retry_not_the_confirmation(self):
         self.fail_with_a_timeout()
@@ -483,7 +625,7 @@ class FailureAndRetryTests(ErpFlowTestCase):
         self.read_session.routes[("GET", "despesas")] = [
             expense("555", due="07/20/2026 00:00:00")
         ]
-        self.confirm()
+        self.send()
         body = self.erp()
         assert body["code"] == "duplicate_in_erp"
         assert "555" in body["reason"]
@@ -518,19 +660,17 @@ class QueueModeTests(ErpFlowTestCase):
     def test_disabled_requests_without_enqueueing(self):
         make_settings(Mode.DISABLED)
         self.run_inline()
-        prepare_after_approval(self.document)
+        self.send()
         assert self.reload().status == Document.Status.ERP_INTEGRATION_REQUESTED
         assert self._erp_jobs() == []
         assert self.dispatched == []
 
-    def test_confirm_enqueues_the_event_and_the_worker_sends_it(self):
+    def test_the_match_enqueues_the_event_and_the_worker_sends_it(self):
         self.use_mode()
         self.run_inline()
-        prepare_after_approval(self.document)
 
-        response = self.confirm()
+        assert self.send() is True
 
-        assert response.status_code == 202, response.content
         assert self.reload().status == Document.Status.ERP_INTEGRATION_REQUESTED
         assert self.dispatched == []  # o pool em memória não foi chamado
         assert self.write_session.posts() == []
@@ -545,13 +685,13 @@ class QueueModeTests(ErpFlowTestCase):
         assert outcome.status == ProcessingJob.Status.DONE
         assert self.reload().status == Document.Status.ERP_SENT
         assert self.attempt().external_id == "9001"
-        assert len(self.write_session.posts()) == 1
+        assert len(self.expense_posts()) == 1
 
     def test_a_second_request_with_an_active_job_does_not_enqueue_again(self):
         make_settings(Mode.MOCK)
         self.run_inline()
-        prepare_after_approval(self.document)
-        prepare_after_approval(self.document)
+        self.send()
+        self.send()
         assert len(self._erp_jobs()) == 1
 
     def test_failing_enqueue_rolls_back_the_transition(self):
@@ -564,7 +704,7 @@ class QueueModeTests(ErpFlowTestCase):
             ),
             pytest.raises(RuntimeError),
         ):
-            prepare_after_approval(self.document)
+            self.send()
         assert self.reload().status == Document.Status.APPROVED
         assert self._erp_jobs() == []
 
@@ -637,14 +777,13 @@ class ConsumerIdempotencyTests(ErpFlowTestCase):
     def test_processing_the_same_request_event_twice_sends_only_once(self):
         self.use_mode()
         self.run_inline()
-        prepare_after_approval(self.document)
-        assert self.confirm().status_code == 202
+        assert self.send() is True
         assert len(self.dispatched) == 1
 
         # O mesmo evento chega de novo (reentrega do barramento).
         again = consume_erp_integration_requested(self.dispatched[0])
         assert again is None
-        assert len(self.write_session.posts()) == 1
+        assert len(self.expense_posts()) == 1
         assert (
             DocumentEvent.objects.filter(
                 document=self.document, event_type="erp.integration.requested"

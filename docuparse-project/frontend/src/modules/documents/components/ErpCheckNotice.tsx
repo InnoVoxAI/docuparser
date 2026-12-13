@@ -1,13 +1,22 @@
 import { Alert } from '../../../shared/components'
 import { describeErpCheckIssue } from '../../../shared/utils'
-import { fieldsOnScreen, isOnOtherDocument, showsBackendDetail } from '../erpCheck'
+import {
+    awaitsPaymentProcess,
+    documentIssues,
+    fieldsOnScreen,
+    isOnOtherDocument,
+    showsBackendDetail,
+} from '../erpCheck'
 import type { ErpCheck, ErpIssue } from '../schemas/erp'
 import { humanizeFieldName } from '../utils'
 
 function IssueItem({ issue, documentId, fieldNames }: { issue: ErpIssue; documentId: string; fieldNames: string[] }) {
     const elsewhere = isOnOtherDocument(issue, documentId)
     const missingOnScreen =
-        issue.fix === 'fields' && !elsewhere && issue.fields.length > 0 && fieldsOnScreen(issue, fieldNames).length === 0
+        issue.fix === 'fields' &&
+        !elsewhere &&
+        issue.fields.length > 0 &&
+        fieldsOnScreen(issue, fieldNames).length === 0
     return (
         <li>
             {describeErpCheckIssue(issue)}
@@ -40,6 +49,20 @@ export function ErpCheckNotice({
 }) {
     if (error) return <Alert tone="warning">{error}</Alert>
     if (!check || check.status === 'not_applicable') return null
+    const awaitingMatch = (
+        <p className="mt-2 text-xs">
+            A despesa vai ao Superlógica pelo processo de pagamento, com a nota e os boletos anexados, quando o match
+            for confirmado em Pagamentos e todos os documentos estiverem aprovados.
+        </p>
+    )
+    if (check.status === 'awaiting_payment') {
+        return (
+            <Alert tone="success" className="mb-0">
+                Conferência local: os dados que o Superlógica exige estão preenchidos.
+                {awaitingMatch}
+            </Alert>
+        )
+    }
     if (check.status === 'compliant') {
         return (
             <Alert tone="success" className="mb-0">
@@ -53,7 +76,7 @@ export function ErpCheckNotice({
             <Alert tone="error" className="mb-0">
                 <strong>Pendências para enviar ao Superlógica:</strong>
                 <ul className="mt-1 list-disc space-y-1 pl-5">
-                    {check.errors.map((issue) => (
+                    {documentIssues(check).map((issue) => (
                         <IssueItem
                             key={`${issue.code}-${issue.document_id}-${issue.fields.join()}`}
                             issue={issue}
@@ -62,6 +85,7 @@ export function ErpCheckNotice({
                         />
                     ))}
                 </ul>
+                {awaitsPaymentProcess(check) ? awaitingMatch : null}
                 {check.can_correct ? null : (
                     <p className="mt-2 text-xs">
                         O documento já foi rejeitado ou enviado ao ERP e não aceita mais correções aqui.

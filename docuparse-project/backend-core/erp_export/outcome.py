@@ -46,7 +46,14 @@ def build_outcome_event(
                 "connector": connector,
                 "external_id": result.external_id,
                 "idempotency_key": key,
-                "response_metadata": {"reconciled": result.reconciled},
+                "response_metadata": {
+                    "reconciled": result.reconciled,
+                    **(
+                        {"attachments": result.detail["attachments"]}
+                        if "attachments" in result.detail
+                        else {}
+                    ),
+                },
             },
         )
         return "erp.sent", event.model_dump(mode="json")

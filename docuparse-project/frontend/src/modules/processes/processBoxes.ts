@@ -27,8 +27,10 @@ function stepByKey(steps: ProcessStep[]): Record<StepKey, ProcessStep | undefine
     )
 }
 
+/** Pendências do documento. Esperar o match de pagamento não é pendência dele. */
 function pendingCount(step: ProcessStep | undefined): number {
-    return step?.check?.status === 'non_compliant' ? step.check.errors.length : 0
+    if (step?.check?.status !== 'non_compliant') return 0
+    return step.check.errors.filter((error) => error.code !== 'payment_process_missing').length
 }
 
 /**
@@ -70,6 +72,15 @@ export function classificationBox(classification: ProcessStep | undefined, valid
             hint: covered
                 ? 'A despesa deste boleto é lançada pela nota fiscal do processo de pagamento.'
                 : 'Só nota fiscal e boleto geram despesa no ERP.',
+        }
+    }
+    if (classification?.check?.status === 'awaiting_payment') {
+        return {
+            ...base,
+            state: 'current',
+            action: null,
+            stateText: 'Aguardando match',
+            hint: 'Dados conferidos. A despesa vai ao Superlógica pelo processo de pagamento, quando o match for confirmado em Pagamentos.',
         }
     }
     return {

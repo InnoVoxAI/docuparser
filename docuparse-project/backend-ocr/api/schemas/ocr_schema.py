@@ -89,7 +89,10 @@ class OCRResponse(BaseModel):
         None,
         description=(
             "Completude do texto no OCR por imagem do OpenRouter (AR-89): complete, "
-            "pages_total, pages_failed, pages_truncated. None para os outros engines."
+            "pages_total, pages_failed, pages_truncated, pages_low_quality e "
+            "quality_issues (só rótulos, laço de repetição, dígitos trocados por "
+            "letras). Para qualquer engine, text_quality_issues e complete=false "
+            "quando o texto final tem esses problemas; senão None nos outros engines."
         ),
     )
     preprocessing_hint: str = Field(

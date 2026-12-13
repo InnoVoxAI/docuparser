@@ -59,6 +59,12 @@ except ImportError:
     pass
 
 from infrastructure.engines.base_engine import BaseOCREngine
+from infrastructure.ocr_quality import (
+    REPETITION_LOOP,
+    assess_ocr_text,
+    cap_repetition_loops,
+)
+from infrastructure.page_regions import default_band_count, split_into_regions
 from infrastructure.pdf_pages import iter_pdf_page_images
 
 logger = logging.getLogger(__name__)
@@ -421,7 +427,10 @@ def _call_openrouter(
         "model": model,
         "temperature": 0,
         "max_tokens": 8192,
-        "frequency_penalty": 0.3,
+        # Sem frequency_penalty: num OCR os dígitos se repetem muito, e a
+        # penalidade fazia o modelo trocá-los por letras parecidas (0→O, 2→Z,
+        # 8→B) e devolver só os rótulos do boleto. Laços são tratados depois da
+        # resposta (cap_repetition_loops + releitura em faixas).
         "messages": [
             {"role": "system", "content": "You are a precise OCR extraction engine."},
             {
@@ -462,7 +471,8 @@ def _call_openrouter(
     else:
         extracted = parsed.get("extracted_text") or ""
         if extracted:
-            cleaned = _remove_loop_repetitions(extracted)
+            capped, loops = cap_repetition_loops(extracted)
+            cleaned = _remove_loop_repetitions(capped)
             if cleaned != extracted:
                 logger.info(
                     "OpenRouter loop removed | page=%s | before=%d chars | after=%d chars",
@@ -471,6 +481,8 @@ def _call_openrouter(
                     len(cleaned),
                 )
                 parsed["extracted_text"] = cleaned
+                # O texto depois do laço se perdeu: a página não está completa.
+                parsed["_repetition_loop"] = True
     return parsed
 
 
@@ -585,25 +597,222 @@ def _fallback_error_field(result: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+# ── Leitura da página em faixas e releitura por qualidade ───────────────────
+#
+# A página vai em faixas (infrastructure/page_regions.py): inteira, o modelo
+# pulava a coluna da esquerda do boleto do CREA-PE. Se o texto ainda sair ruim
+# (só rótulos, laço, dígitos trocados por letras; infrastructure/ocr_quality.py),
+# a página é relida uma vez em faixas mais finas, se o prazo do documento
+# permitir. Fica a leitura com menos problemas; os que sobrarem vão para a
+# completude como página de baixa qualidade.
+
+QUALITY_RETRY_MIN_REMAINING_SECONDS = 60.0
+
+
+def _merge_region_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Junta as respostas das faixas numa resposta de página."""
+    texts: list[str] = []
+    parse_errors: list[str] = []
+    for index, result in enumerate(results, start=1):
+        if result.get("parse_error"):
+            parse_errors.append(
+                f"band_{index}: {str(result.get('raw_output', ''))[:200]}"
+            )
+            continue
+        text = _extract_ocr_text(result)
+        if text:
+            texts.append(text)
+
+    confidences = [
+        r["confidence_0_1"]
+        for r in results
+        if isinstance(r.get("confidence_0_1"), (int, float))
+    ]
+    merged: dict[str, Any] = {
+        "extracted_text": "\n".join(texts),
+        "confidence_0_1": min(confidences) if confidences else None,
+        "with_handwritten_text": any(r.get("with_handwritten_text") for r in results),
+    }
+    if any(r.get("_truncated") for r in results):
+        merged["_truncated"] = True
+    if any(r.get("_repetition_loop") for r in results):
+        merged["_repetition_loop"] = True
+    if parse_errors:
+        merged["_region_parse_errors"] = parse_errors
+    for result in results:
+        if _fallback_error_field(result):
+            merged["_empty_text_retry"] = result["_empty_text_retry"]
+            break
+    for result in results:
+        if result.get("_fallback_model"):
+            merged["_fallback_model"] = result["_fallback_model"]
+            break
+    return merged
+
+
+def _read_regions(
+    regions: list[Any], page_label: str, timeout_s: int
+) -> tuple[dict[str, Any], bool, str]:
+    if len(regions) == 1:
+        return _call_openrouter_with_empty_text_retry(
+            regions[0], page_label=page_label, timeout_s=timeout_s
+        )
+    results: list[dict[str, Any]] = []
+    retried_any = False
+    model_used = ""
+    for index, region in enumerate(regions, start=1):
+        result, retried, model = _call_openrouter_with_empty_text_retry(
+            region, page_label=f"{page_label}_band{index}", timeout_s=timeout_s
+        )
+        results.append(result)
+        retried_any = retried_any or retried
+        model_used = model_used or model
+    return _merge_region_results(results), retried_any, model_used
+
+
+def _quality_issues(result: dict[str, Any]) -> list[str]:
+    issues = assess_ocr_text(_extract_ocr_text(result))
+    if result.get("_repetition_loop") and REPETITION_LOOP not in issues:
+        issues.append(REPETITION_LOOP)
+    return issues
+
+
+def _has_time_for_quality_retry() -> bool:
+    deadline = _document_deadline.get()
+    if deadline is None:
+        return True
+    return deadline - time.monotonic() >= QUALITY_RETRY_MIN_REMAINING_SECONDS
+
+
+def _read_page(
+    image_bgr: Any, page_label: str, timeout_s: int
+) -> tuple[dict[str, Any], bool, str]:
+    """Lê uma página: em faixas, com uma releitura se o texto sair ruim.
+
+    O resultado leva `_bands` e, quando houver, `_quality_issues` (problemas que
+    sobraram) e `_quality_retry` (o que a releitura tentou).
+    """
+    first_bands = default_band_count(image_bgr)
+    regions = split_into_regions(image_bgr, first_bands)
+    result, retried, model_used = _read_regions(regions, page_label, timeout_s)
+    result["_bands"] = len(regions)
+    if result.get("parse_error"):
+        return result, retried, model_used
+
+    issues = _quality_issues(result)
+    if not issues:
+        return result, retried, model_used
+
+    retry_info: dict[str, Any] = {"issues_before": issues}
+    retry_regions = split_into_regions(image_bgr, max(2, len(regions) + 1))
+    if len(retry_regions) <= len(regions):
+        retry_info["skipped"] = "no_finer_split"
+    elif not _has_time_for_quality_retry():
+        retry_info["skipped"] = "document_deadline"
+    else:
+        logger.warning(
+            "openrouter_quality_retry page=%s issues=%s bands=%d->%d",
+            page_label,
+            ",".join(issues),
+            len(regions),
+            len(retry_regions),
+        )
+        try:
+            retry_result, retry_retried, retry_model = _read_regions(
+                retry_regions, f"{page_label}_quality", timeout_s
+            )
+        except Exception as exc:  # a primeira leitura continua valendo
+            logger.warning(
+                "openrouter_quality_retry_failed page=%s error=%s", page_label, exc
+            )
+            retry_info["error"] = str(exc)[:300]
+        else:
+            retry_issues = (
+                ["parse_error"]
+                if retry_result.get("parse_error")
+                else _quality_issues(retry_result)
+            )
+            retry_info["bands"] = len(retry_regions)
+            retry_info["issues_after"] = retry_issues
+            if not retry_result.get("parse_error") and len(retry_issues) < len(
+                issues
+            ):
+                retry_result["_bands"] = len(retry_regions)
+                result, retried, model_used = (
+                    retry_result,
+                    retried or retry_retried,
+                    retry_model or model_used,
+                )
+                issues = retry_issues
+
+    result["_quality_retry"] = retry_info
+    if issues:
+        result["_quality_issues"] = issues
+        logger.warning(
+            "openrouter_low_quality_text page=%s issues=%s",
+            page_label,
+            ",".join(issues),
+        )
+    return result, retried, model_used
+
+
+def _page_status_fields(result: dict[str, Any]) -> dict[str, Any]:
+    """Campos de status da página que a completude lê."""
+    return {
+        **({"truncated": True} if result.get("_truncated") else {}),
+        **_fallback_error_field(result),
+        **(
+            {"region_parse_errors": result["_region_parse_errors"]}
+            if result.get("_region_parse_errors")
+            else {}
+        ),
+        **(
+            {"quality_issues": result["_quality_issues"]}
+            if result.get("_quality_issues")
+            else {}
+        ),
+        **(
+            {"quality_retry": result["_quality_retry"]}
+            if result.get("_quality_retry")
+            else {}
+        ),
+        **({"bands": result["_bands"]} if result.get("_bands") else {}),
+    }
+
+
 def _completeness(page_results: list[dict[str, Any]]) -> dict[str, Any]:
     """Resumo de completude do texto (AR-89).
 
-    Falha: erro na chamada, JSON ilegível, ou página vazia no primário sem
-    confirmação do modelo de fallback (que falhou). Página vazia confirmada pelos
-    dois modelos conta como página em branco, não como falha.
+    Falha: erro na chamada, JSON ilegível (da página ou de uma faixa), ou página
+    vazia no primário sem confirmação do modelo de fallback (que falhou). Página
+    vazia confirmada pelos dois modelos conta como página em branco, não como
+    falha. Baixa qualidade: texto que voltou, mas só com rótulos, em laço ou com
+    dígitos trocados por letras (infrastructure/ocr_quality.py).
     """
     failed = [
         r["page"]
         for r in page_results
-        if r.get("error") or r.get("parse_error") or r.get("fallback_error")
+        if r.get("error")
+        or r.get("parse_error")
+        or r.get("fallback_error")
+        or r.get("region_parse_errors")
     ]
     truncated = [r["page"] for r in page_results if r.get("truncated")]
-    return {
-        "complete": not failed and not truncated,
+    low_quality = [r["page"] for r in page_results if r.get("quality_issues")]
+    completeness: dict[str, Any] = {
+        "complete": not failed and not truncated and not low_quality,
         "pages_total": len(page_results),
         "pages_failed": failed,
         "pages_truncated": truncated,
+        "pages_low_quality": low_quality,
     }
+    if low_quality:
+        completeness["quality_issues"] = {
+            r["page"]: r["quality_issues"]
+            for r in page_results
+            if r.get("quality_issues")
+        }
+    return completeness
 
 
 # ── Engine class ─────────────────────────────────────────────────────────────
@@ -766,12 +975,8 @@ class OpenRouterOCREngine(BaseOCREngine):
         for i, img in enumerate(images, start=1):
             label = f"page_{i}"
             try:
-                result, retried_empty_text, model_used = (
-                    _call_openrouter_with_empty_text_retry(
-                        img,
-                        page_label=label,
-                        timeout_s=timeout_s,
-                    )
+                result, retried_empty_text, model_used = _read_page(
+                    img, page_label=label, timeout_s=timeout_s
                 )
                 if result.get("parse_error"):
                     err_msg = f"JSON parse error — raw: {str(result.get('raw_output', ''))[:300]}"
@@ -795,8 +1000,7 @@ class OpenRouterOCREngine(BaseOCREngine):
                         "with_handwritten_text": result.get("with_handwritten_text"),
                         "model_used": model_used,
                         "empty_text_retry": retried_empty_text,
-                        **({"truncated": True} if result.get("_truncated") else {}),
-                        **_fallback_error_field(result),
+                        **_page_status_fields(result),
                         **(
                             {"parse_error": result.get("raw_output", "")[:200]}
                             if result.get("parse_error")
@@ -831,10 +1035,12 @@ class OpenRouterOCREngine(BaseOCREngine):
         completeness = _completeness(page_results)
         if not completeness["complete"]:
             logger.warning(
-                "openrouter_ocr_incomplete pages_total=%d pages_failed=%s pages_truncated=%s",
+                "openrouter_ocr_incomplete pages_total=%d pages_failed=%s "
+                "pages_truncated=%s pages_low_quality=%s",
                 completeness["pages_total"],
                 ",".join(completeness["pages_failed"]) or "-",
                 ",".join(completeness["pages_truncated"]) or "-",
+                ",".join(completeness["pages_low_quality"]) or "-",
             )
 
         return {
@@ -865,19 +1071,16 @@ class OpenRouterOCREngine(BaseOCREngine):
             raise RuntimeError("Could not decode image from bytes")
 
         api_model = os.getenv("OPENROUTER_MODEL", "")
-        result, retried_empty_text, model_used = _call_openrouter_with_empty_text_retry(
-            image_bgr,
-            page_label="image_1",
-            timeout_s=timeout_s,
+        result, retried_empty_text, model_used = _read_page(
+            image_bgr, page_label="image_1", timeout_s=timeout_s
         )
         text = _extract_ocr_text(result)
         completeness = _completeness(
             [
                 {
                     "page": "image_1",
-                    **({"truncated": True} if result.get("_truncated") else {}),
                     **({"parse_error": True} if result.get("parse_error") else {}),
-                    **_fallback_error_field(result),
+                    **_page_status_fields(result),
                 }
             ]
         )

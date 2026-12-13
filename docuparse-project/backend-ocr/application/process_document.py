@@ -45,6 +45,7 @@ from infrastructure.engines.paddle_engine import PaddleOCREngine
 from infrastructure.engines.tesseract_engine import TesseractEngine
 from infrastructure.engines.trocr_engine import TrOCREngine
 from infrastructure.fallback.fallback_handler import merge_fallback_result
+from infrastructure.ocr_quality import assess_ocr_text
 from infrastructure.pdf_pages import ScannedPdfTooLargeError
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,45 @@ _register_engine("openrouter", lambda: OpenRouterOCREngine())
 _register_engine("paddle", lambda: PaddleOCREngine())
 _register_engine("tesseract", lambda: TesseractEngine())
 _register_engine("trocr", lambda: TrOCREngine())
+
+
+def _apply_text_quality(
+    ocr_completeness: dict[str, Any] | None,
+    raw_text: str,
+    page_count: int,
+    filename: str,
+    engine_name: str,
+) -> dict[str, Any] | None:
+    """Confere o texto final, de qualquer engine, contra só-rótulos e laço.
+
+    O engine pode ter dado o texto como completo (sem erro, sem truncamento)
+    quando ele só tem os rótulos do boleto, dígitos trocados por letras ou um
+    laço de repetição. Nesses casos a completude passa a `complete=False`, com
+    os problemas em `text_quality_issues`. Sem problema, nada muda (inclusive o
+    None dos engines que não medem completude).
+    """
+    issues = assess_ocr_text(raw_text)
+    if not issues:
+        return ocr_completeness
+    logger.warning(
+        "ocr_text_low_quality filename=%s engine=%s issues=%s",
+        filename,
+        engine_name,
+        ",".join(issues),
+    )
+    base = (
+        dict(ocr_completeness)
+        if isinstance(ocr_completeness, dict)
+        else {
+            "pages_total": page_count,
+            "pages_failed": [],
+            "pages_truncated": [],
+            "pages_low_quality": [],
+        }
+    )
+    base["complete"] = False
+    base["text_quality_issues"] = issues
+    return base
 
 
 def process_document(
@@ -246,6 +286,14 @@ def process_document(
         "fallback_raw_text_replaced"
     ):
         ocr_completeness = None
+    ocr_completeness = _apply_text_quality(
+        ocr_completeness,
+        ocr_result.get("raw_text", ""),
+        page_count=(ocr_result.get("document_info") or {}).get("page_count")
+        or page_count,
+        filename=filename,
+        engine_name=engine_name,
+    )
 
     # ──────────────────────────────────────────────────────────────────────────
     # 6. CONSTRUIR RESPONSE FINAL

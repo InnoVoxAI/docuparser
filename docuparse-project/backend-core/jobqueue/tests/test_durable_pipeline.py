@@ -53,6 +53,8 @@ from erp_export.tests.helpers import (
     SUPPLIER_CNPJ,
     FakeSession,
     boleto_fields,
+    confirm_payment,
+    invoice_fields,
     make_document,
     make_settings,
     make_world,
@@ -691,7 +693,10 @@ class TestErpDispatchNeverResends(_PipelineCase):
                 base_url=SANDBOX_URL,
             )
             save_fake_tokens(config)
-            document = make_document(make_world(), boleto_fields())
+            # A despesa é do processo de pagamento: a nota a lança com o boleto.
+            world = make_world()
+            document = make_document(world, invoice_fields())
+            confirm_payment(document, make_document(world, boleto_fields()))
             publish_erp_integration_requested(document)
             return document
 

@@ -1,10 +1,13 @@
 import { useMemo } from 'react'
 import { ClipboardCheck } from 'lucide-react'
+import { erpCheckHighlights } from '../erpCheck'
 import { useDocumentDecision } from '../hooks/useDocumentDecision'
+import { useErpCheck } from '../hooks/useErp'
 import { useFieldExtraction } from '../hooks/useFieldExtraction'
 import { useFieldVersioning } from '../hooks/useFieldVersioning'
 import { deriveFieldRowsFromFields } from '../utils'
 import type { Document, SchemaConfig } from '../types'
+import { ErpCheckNotice } from './ErpCheckNotice'
 import { ValidationDecisionPanel } from './ValidationDecisionPanel'
 import { ValidationDocumentPreview } from './ValidationDocumentPreview'
 
@@ -13,6 +16,7 @@ export function ValidationView({
     selectedDocument,
     selectedDocumentId,
     onValidated,
+    onCorrected,
     onBackToInbox,
     stacked = false,
     previewFirst = false,
@@ -21,6 +25,10 @@ export function ValidationView({
     selectedDocument: Document | null
     selectedDocumentId: string
     onValidated: () => void | Promise<unknown>
+    /** Depois de salvar campos ou trocar condomínio/conta, sem decisão. Sem ele, usa
+     * `onValidated` (comportamento de antes). O drawer da Visão Geral passa um que
+     * não fecha, para o analista ver a conferência atualizar. */
+    onCorrected?: () => void | Promise<unknown>
     onBackToInbox: () => void
     /** Força layout em coluna única (campos em cima, arquivo embaixo) — usado
      * quando a tela roda num container estreito, como o drawer da Visão Geral
@@ -33,13 +41,23 @@ export function ValidationView({
     previewFirst?: boolean
 }) {
     const extraction = useFieldExtraction({ schemas, selectedDocument, selectedDocumentId })
+    const erpCheck = useErpCheck(selectedDocumentId)
+    const handleCorrected = async () => {
+        await erpCheck.refresh()
+        await (onCorrected ?? onValidated)()
+    }
     const versioning = useFieldVersioning({
         selectedDocument,
         selectedDocumentId,
         fieldRows: extraction.fieldRows,
         setFieldRows: extraction.setFieldRows,
-        onValidated,
+        onValidated: handleCorrected,
     })
+    const fieldNames = useMemo(() => extraction.fieldRows.map((row) => row.name), [extraction.fieldRows])
+    const highlights = useMemo(
+        () => erpCheckHighlights(erpCheck.check, selectedDocumentId, fieldNames),
+        [erpCheck.check, selectedDocumentId, fieldNames],
+    )
     const decision = useDocumentDecision({
         selectedDocument,
         selectedDocumentId,
@@ -114,7 +132,16 @@ export function ValidationView({
             submitting={decision.submitting}
             onApprove={() => decision.submitDecision('approved')}
             onReject={() => decision.submitDecision('rejected')}
-            onClassificationChanged={onValidated}
+            onClassificationChanged={handleCorrected}
+            erpCheckNotice={
+                <ErpCheckNotice
+                    check={erpCheck.check}
+                    documentId={selectedDocumentId}
+                    fieldNames={fieldNames}
+                    error={erpCheck.error}
+                />
+            }
+            erpHighlights={highlights}
             fillHeight={fillHeight}
         />
     )

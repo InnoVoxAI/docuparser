@@ -86,6 +86,9 @@ export const handlers = [
     // --- Documentos ---
     http.get(`${OCR}/documents`, ({ request }) => HttpResponse.json(paginatedDocuments([], request.url))),
     http.get(`${OCR}/schema-configs`, () => HttpResponse.json([])),
+    http.get(`${OCR}/settings/approval`, () =>
+        HttpResponse.json({ auto_approve_documents: false, auto_approve_payments: false, min_confidence: 0.9 }),
+    ),
     http.get(`${OCR}/layout-configs`, () => HttpResponse.json([])),
     http.get(`${OCR}/documents/:id`, ({ params }) =>
         HttpResponse.json({
@@ -203,6 +206,18 @@ export const handlers = [
             external_id: '',
             can_confirm: false,
             can_send: false,
+        }),
+    ),
+
+    // --- Conferência local contra o Superlógica: por padrão o documento não gera despesa ---
+    http.get(`${OCR}/documents/:id/erp/check`, ({ params }) =>
+        HttpResponse.json({
+            document_id: String(params.id),
+            kind: null,
+            status: 'not_applicable',
+            errors: [],
+            summary: null,
+            can_correct: true,
         }),
     ),
 

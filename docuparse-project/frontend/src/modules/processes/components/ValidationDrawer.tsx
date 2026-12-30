@@ -16,10 +16,14 @@ export function ValidationDrawer({
     documentId,
     onClose,
     onValidated,
+    onCorrected,
 }: {
     documentId: string
     onClose: () => void
     onValidated: () => void | Promise<unknown>
+    /** Correção salva (campos, condomínio, conta) sem decisão: o drawer continua
+     * aberto e a conferência do Superlógica se atualiza na tela. */
+    onCorrected?: () => void | Promise<unknown>
 }) {
     const { selectedDocument, selectedDocumentId, selectDocument, refreshData } = useOutletContext<AppOutletContext>()
     const { data: schemas } = useSchemasQuery()
@@ -41,6 +45,10 @@ export function ValidationDrawer({
     const handleValidated = async () => {
         await refreshData(true)
         await onValidated()
+    }
+    const handleCorrected = async () => {
+        await refreshData(true)
+        await onCorrected?.()
     }
 
     return (
@@ -94,6 +102,7 @@ export function ValidationDrawer({
                             selectedDocument={selectedDocument}
                             selectedDocumentId={documentId}
                             onValidated={handleValidated}
+                            onCorrected={handleCorrected}
                             onBackToInbox={onClose}
                             stacked={!expanded}
                             previewFirst={expanded}

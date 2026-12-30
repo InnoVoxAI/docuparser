@@ -54,10 +54,9 @@ class ValidationViewGuardTests(TestCase):
         self.document.refresh_from_db()
 
         assert response.status_code == 201
-        # Approval synchronously requests ERP integration (see
-        # documents.services.erp_publisher.publish_erp_integration_requested),
-        # which is the next status past APPROVED.
-        assert self.document.status == Document.Status.ERP_INTEGRATION_REQUESTED
+        # Aprovar não pede integração: a despesa vai ao ERP pelo processo de
+        # pagamento confirmado (documents.services.erp_flow).
+        assert self.document.status == Document.Status.APPROVED
         assert ValidationDecision.objects.filter(
             document=self.document, decision="approved"
         ).exists()

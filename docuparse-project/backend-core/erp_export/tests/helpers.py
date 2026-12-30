@@ -14,6 +14,7 @@ from documents.models import (
     Document,
     ExtractionResult,
     IntegrationSettings,
+    PaymentProcess,
 )
 from tenants.models import Tenant
 
@@ -174,3 +175,28 @@ def boleto_fields(**overrides: Any) -> dict[str, Any]:
 
 def as_json(value: Any) -> str:
     return json.dumps(value, default=str)
+
+
+def confirm_payment(invoice: Document, *boletos: Document) -> PaymentProcess:
+    """Processo de pagamento confirmado: a nota lança a despesa com estes boletos."""
+    process = PaymentProcess.objects.create(
+        invoice=invoice, status=PaymentProcess.Status.CONFIRMED
+    )
+    process.boletos.set(boletos)
+    return process
+
+
+class FakeStorage:
+    """Armazenamento em memória: devolve os bytes por URI e registra as leituras."""
+
+    def __init__(self, files: dict[str, bytes] | None = None) -> None:
+        self.files = files
+        self.reads: list[str] = []
+
+    def get_bytes(self, uri: str) -> bytes:
+        self.reads.append(uri)
+        if self.files is None:
+            return b"%PDF-1.4 " + uri.encode()
+        if uri not in self.files:
+            raise FileNotFoundError(uri)
+        return self.files[uri]

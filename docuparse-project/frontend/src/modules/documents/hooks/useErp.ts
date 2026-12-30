@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { readError } from '../../../shared/utils'
-import { confirmErpSend, fetchErpDetail, retryErpSend } from '../services/erp.service'
+import { confirmErpSend, fetchErpCheck, fetchErpDetail, retryErpSend } from '../services/erp.service'
 import { erpKeys } from './queryKeys'
 
 const POLL_WHILE_SENDING_MS = 3_000
@@ -13,6 +13,33 @@ export function useErpDetail(documentId: string, options: { enabled?: boolean } 
         enabled: (options.enabled ?? true) && Boolean(documentId),
         refetchInterval: (query) => (query.state.data?.state === 'sending' ? POLL_WHILE_SENDING_MS : false),
     })
+}
+
+/**
+ * Conferência local contra o Superlógica. `refresh` refaz a conferência e o estado do
+ * lançamento depois de uma correção (campos, condomínio ou conta).
+ */
+export function useErpCheck(documentId: string) {
+    const queryClient = useQueryClient()
+    const query = useQuery({
+        queryKey: erpKeys.check(documentId),
+        queryFn: () => fetchErpCheck(documentId),
+        enabled: Boolean(documentId),
+        // Muda a cada correção salva; `refresh` invalida na hora.
+        staleTime: 0,
+    })
+    const refresh = async () => {
+        await Promise.all([
+            queryClient.invalidateQueries({ queryKey: erpKeys.check(documentId) }),
+            queryClient.invalidateQueries({ queryKey: erpKeys.detail(documentId) }),
+        ])
+    }
+    return {
+        check: query.data ?? null,
+        loading: query.isLoading,
+        error: query.isError ? readError(query.error, 'Não foi possível conferir o documento.') : '',
+        refresh,
+    }
 }
 
 /** Confirmar o envio e repetir uma falha retentável. */

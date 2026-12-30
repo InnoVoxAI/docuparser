@@ -49,15 +49,54 @@ describe('Pagamentos (revisão dos agrupamentos de nota e boletos)', () => {
             http.get(`${OCR}/payment-processes`, () => HttpResponse.json(page(confirmed ? [] : [process()]))),
             http.post(`${OCR}/payment-processes/p1/confirm`, () => {
                 confirmed = true
-                return HttpResponse.json(process({ status: 'CONFIRMED', decided_by: 'op' }))
+                return HttpResponse.json(process({ status: 'CONFIRMED', decided_by: 'op', erp_state: 'sending' }))
             }),
         )
 
         renderApp('/payments')
         await userEvent.click(await screen.findByRole('button', { name: /Confirmar/ }))
 
-        expect(await screen.findByText('Processo de pagamento confirmado.')).toBeInTheDocument()
+        expect(
+            await screen.findByText(
+                'Processo de pagamento confirmado. A despesa foi enviada ao Superlógica com a nota e os boletos anexados.',
+            ),
+        ).toBeInTheDocument()
         await waitFor(() => expect(screen.queryByRole('article')).not.toBeInTheDocument())
+    })
+
+    it('confirmar antes das aprovações avisa que a despesa espera os documentos', async () => {
+        mockMe(['inbox.view', 'documents.validate'])
+        server.use(
+            http.get(`${OCR}/payment-processes`, () => HttpResponse.json(page([process()]))),
+            http.post(`${OCR}/payment-processes/p1/confirm`, () =>
+                HttpResponse.json(process({ status: 'CONFIRMED', decided_by: 'op', erp_state: 'none' })),
+            ),
+        )
+        renderApp('/payments')
+        await userEvent.click(await screen.findByRole('button', { name: /Confirmar/ }))
+        expect(await screen.findByText(/assim que a nota e os boletos estiverem aprovados/)).toBeInTheDocument()
+    })
+
+    it('o processo confirmado mostra onde está a despesa no Superlógica', async () => {
+        mockMe(['inbox.view', 'documents.validate'])
+        server.use(
+            http.get(`${OCR}/payment-processes`, () =>
+                HttpResponse.json(
+                    page([
+                        process({
+                            status: 'CONFIRMED',
+                            decided_by: 'op',
+                            decided_at: '2026-11-10T11:00:00Z',
+                            erp_state: 'sent',
+                        }),
+                    ]),
+                ),
+            ),
+        )
+        renderApp('/payments')
+        await userEvent.click(await screen.findByRole('tab', { name: 'Confirmados' }))
+        const card = await screen.findByRole('article', { name: 'Processo de pagamento' })
+        expect(within(card).getByText('Superlógica: Enviado ao ERP')).toBeInTheDocument()
     })
 
     it('pede confirmação antes de rejeitar e só então envia', async () => {

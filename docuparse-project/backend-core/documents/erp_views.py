@@ -14,6 +14,7 @@ from users.authentication import DocuparseAuthentication
 from users.permissions import request_has_permission, require_permission
 
 from documents.models import Document
+from documents.services.erp_check import check_document
 from documents.services.erp_flow import (
     ErpFlowError,
     confirm_send,
@@ -41,6 +42,18 @@ def document_erp_view(request, document_id):
     """Estado do lançamento no ERP e o resumo do que será enviado."""
     document = get_object_or_404(Document, id=document_id)
     return Response(_body(request, erp_detail(document)))
+
+
+@api_view(["GET"])
+@authentication_classes([DocuparseAuthentication])
+@permission_classes([require_permission("inbox.view")])
+def document_erp_check_view(request, document_id):
+    """Confere o documento contra o que o Superlógica exige, sem enviar nada.
+
+    Não exige aprovação, não cria tentativa de envio e não chama o ERP.
+    """
+    document = get_object_or_404(Document, id=document_id)
+    return Response(check_document(document))
 
 
 @api_view(["POST"])

@@ -23,8 +23,9 @@ worker de eventos no deploy.
 ## Decisões
 
 - **Pacote `erp_export`, separado de `erp_import`.** O cliente de leitura continua recusando
-  tudo que não seja GET. A escrita passa só pelo `SuperlogicaWriter` (lista fechada com um único
-  `POST despesas`, sem retentativa automática, sem log de token nem corpo).
+  tudo que não seja GET. A escrita passa só pelo `SuperlogicaWriter` (lista fechada, sem
+  retentativa automática, sem log de token nem corpo). Era um único `POST despesas`; em
+  2026-12-12 entraram `POST arquivos` e `POST despesas/anexar` para os comprovantes.
 - **O conector roda em processo**, na fila de segundo plano do core (`submit_erp_dispatch`),
   com troca de tenant, como OCR e extração. O resultado vai ao barramento e é aplicado direto
   no banco (o banco é a fonte da verdade). Não se registrou no worker de streams, que não troca
@@ -38,6 +39,9 @@ worker de eventos no deploy.
   reenviar. Sem o marcador, despesa igual já existente é `duplicate_in_erp`.
 - **Confirmação do analista** em `sandbox` e `live` (permissão própria `erp.send`, só admin e
   tenantAdmin por padrão). Em `mock` e `disabled` a aprovação integra como antes.
+  **Substituído em 2026-12-12:** o envio é do processo de pagamento e sai quando o match é
+  confirmado com tudo aprovado; `erp/confirm` ficou como envio manual depois de correção ou
+  simulação. Ver [[Despesa no Superlógica pelo processo de pagamento]].
 - **Reenvio:** só falha retentável, com espera de 1, 5, 15 e 60 min e no máximo 5 tentativas.
   Falha definitiva pede correção e nova confirmação.
 

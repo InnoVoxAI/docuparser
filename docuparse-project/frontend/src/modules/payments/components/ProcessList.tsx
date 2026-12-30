@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ErpState } from '../../../shared/utils'
 import { Link2Off } from 'lucide-react'
 import { Alert, ConfirmDialog, EmptyState, Pagination } from '../../../shared/components'
 import { useAuth } from '../../auth'
@@ -6,6 +7,20 @@ import { useManualMatch, usePaymentDecision, usePaymentProcesses } from '../hook
 import type { Decision, PaymentProcess, ProcessStatus } from '../schemas/payments'
 import { PAGE_SIZE } from '../services/payments.service'
 import { ProcessCard } from './ProcessCard'
+
+/** O que a confirmação fez com a despesa no Superlógica. */
+function confirmedNotice(state: ErpState): string {
+    if (state === 'sending' || state === 'sent') {
+        return 'Processo de pagamento confirmado. A despesa foi enviada ao Superlógica com a nota e os boletos anexados.'
+    }
+    if (state === 'dry_run')
+        return 'Processo de pagamento confirmado. Simulação do envio concluída: nada foi ao Superlógica.'
+    // A despesa ficou esperando o envio manual: só acontece quando ela tem pendências.
+    if (state === 'awaiting_confirmation' || state === 'blocked') {
+        return 'Processo de pagamento confirmado. A despesa tem pendências: corrija na validação da nota e envie de lá.'
+    }
+    return 'Processo de pagamento confirmado. A despesa vai ao Superlógica assim que a nota e os boletos estiverem aprovados.'
+}
 
 /** Agrupamentos de uma situação, com confirmar, rejeitar e desfazer a seleção manual. */
 export function ProcessList({ status, onNotice }: { status: ProcessStatus; onNotice: (text: string) => void }) {
@@ -20,8 +35,8 @@ export function ProcessList({ status, onNotice }: { status: ProcessStatus; onNot
     const submit = async (process: PaymentProcess, action: Decision) => {
         onNotice('')
         try {
-            await decision.decide({ processId: process.id, decision: action })
-            onNotice(action === 'confirm' ? 'Processo de pagamento confirmado.' : 'Agrupamento rejeitado.')
+            const decided = await decision.decide({ processId: process.id, decision: action })
+            onNotice(action === 'confirm' ? confirmedNotice(decided.erp_state) : 'Agrupamento rejeitado.')
         } catch {
             // O hook já expõe a mensagem em `decision.error`.
         }

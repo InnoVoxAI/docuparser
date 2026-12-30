@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -389,10 +390,13 @@ class DocumentsAPITests(TestCase):
 
         assert response.status_code == 201
         self.document.refresh_from_db()
-        assert self.document.status == Document.Status.ERP_INTEGRATION_REQUESTED
+        # Aprovar só confere os campos: a despesa vai ao ERP pelo processo de
+        # pagamento confirmado, nunca documento a documento.
+        assert self.document.status == Document.Status.APPROVED
         assert self.document.validation_decisions.count() == 1
+        assert ERPIntegrationAttempt.objects.count() == 0
 
-    def test_approve_document_publishes_erp_integration_requested_and_exports_json(
+    def test_approve_document_exports_json_without_requesting_the_erp(
         self,
     ) -> None:
         with (
@@ -426,15 +430,14 @@ class DocumentsAPITests(TestCase):
             )
 
             events = LocalJsonlEventBus(event_dir).consume("erp.integration.requested")
-            export_path = events[0]["data"]["metadata"]["approved_export_path"]
-            exported = json.loads(open(export_path, encoding="utf-8").read())
+            [export_path] = Path(export_dir).glob(f"*/{self.document.id}.json")
+            exported = json.loads(export_path.read_text(encoding="utf-8"))
 
         assert response.status_code == 201
-        assert ERPIntegrationAttempt.objects.count() == 1
-        assert len(events) == 1
-        assert events[0]["event_type"] == "erp.integration.requested"
-        assert events[0]["data"]["payload"]["fields"] == {"valor": "R$ 123,45"}
+        assert ERPIntegrationAttempt.objects.count() == 0
+        assert events == []
         assert exported["document_id"] == str(self.document.id)
+        assert exported["status"] == Document.Status.APPROVED
         assert exported["payload"]["fields"] == {"valor": "R$ 123,45"}
 
     def test_approve_document_uses_corrected_fields_for_export(self) -> None:
@@ -469,7 +472,8 @@ class DocumentsAPITests(TestCase):
                 format="json",
             )
 
-            events = LocalJsonlEventBus(event_dir).consume("erp.integration.requested")
+            [export_path] = Path(export_dir).glob(f"*/{self.document.id}.json")
+            exported = json.loads(export_path.read_text(encoding="utf-8"))
 
         extraction.refresh_from_db()
         assert response.status_code == 201
@@ -478,7 +482,7 @@ class DocumentsAPITests(TestCase):
         # confidence 1.0 per FR-025/FR-027 — rather than the flat dict OCR/LangExtract
         # write directly.
         assert extraction.fields == {"valor": {"value": "R$ 999,99", "confidence": 1.0}}
-        assert events[0]["data"]["payload"]["fields"] == {
+        assert exported["payload"]["fields"] == {
             "valor": {"value": "R$ 999,99", "confidence": 1.0}
         }
 
@@ -549,11 +553,10 @@ class DocumentsAPITests(TestCase):
                 format="json",
             )
 
-            events = LocalJsonlEventBus(event_dir).consume("erp.integration.requested")
+            exported = list(Path(export_dir).rglob("*.json"))
 
         assert response.status_code == 201
-        assert events[0]["data"]["metadata"]["approved_export_enabled"] is False
-        assert events[0]["data"]["metadata"]["approved_export_path"] == ""
+        assert exported == []
 
     def test_ocr_settings_endpoint_persists_non_secret_fields(self) -> None:
         response = self.client.get(

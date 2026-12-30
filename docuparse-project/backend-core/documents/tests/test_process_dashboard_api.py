@@ -452,17 +452,16 @@ class ProcessDashboardAPITests(TestCase):
                 == 400
             )
 
-            # A caixa "Classificação" nunca aparece como concluída: a
-            # classificação corre fora da plataforma. Mesmo num documento já
-            # aprovado ("Aguardando classificação"), o step fica PENDING — o
-            # frontend deriva o estado "em andamento" de validation == OK.
+            # Depois da aprovação a caixa "Classificação" mostra a conferência
+            # do ERP. Este documento não tem campos de nota nem de boleto: não
+            # gera despesa, então a caixa fica SKIPPED (ver test_erp_check).
             classifying_steps = {
                 s["key"]: s
                 for s in self.client.get(
                     reverse("document-pipeline", args=[document_classifying.id])
                 ).json()["steps"]
             }
-            assert classifying_steps["classification"]["status"] == "PENDING"
+            assert classifying_steps["classification"]["status"] == "SKIPPED"
             assert classifying_steps["validation_decision"]["status"] == "OK"
             validating_steps = {
                 s["key"]: s

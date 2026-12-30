@@ -1,6 +1,7 @@
 export { settingsKeys } from './queryKeys'
 export { useSchemasQuery } from './useSchemasQuery'
 export { useLayoutsQuery } from './useLayoutsQuery'
+export { useApprovalSettings } from './useApprovalSettings'
 export { useSchemaMutations } from './useSchemaMutations'
 export type { SaveSchemaInput } from './useSchemaMutations'
 export { useLayoutMutations } from './useLayoutMutations'

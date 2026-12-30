@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Alert } from '../../../shared/components'
+import { AutoApprovalToggle } from '../../settings'
 import { PROCESS_STATUSES, type ProcessStatus } from '../schemas/payments'
 import { STATUS_LABELS } from '../utils'
 import { ProcessList } from './ProcessList'
@@ -25,8 +26,10 @@ export function PaymentsView() {
         <section className="mx-auto w-full max-w-5xl px-4 py-6">
             <h1 className="text-lg font-semibold text-zinc-900">Pagamentos</h1>
             <p className="mb-4 text-sm text-zinc-500">
-                Notas fiscais e os boletos que as pagam. Nada vira processo de pagamento sem a sua confirmação.
+                Notas fiscais e os boletos que as pagam. Sem a aprovação automática, nada vira processo de pagamento sem
+                a sua confirmação.
             </p>
+            <AutoApprovalToggle kind="payments" />
             <div role="tablist" aria-label="Situação" className="mb-4 flex flex-wrap gap-1 border-b border-zinc-200">
                 {TABS.map(({ value, label }) => (
                     <button

@@ -58,6 +58,8 @@ class PaymentProcessSerializer(serializers.ModelSerializer):
     invoice = PaymentDocumentSerializer(read_only=True)
     boletos = PaymentDocumentSerializer(many=True, read_only=True)
     decided_by = serializers.SerializerMethodField()
+    # A despesa do processo no ERP (o estado é o da nota, que a lança).
+    erp_state = serializers.SerializerMethodField()
 
     class Meta:
         model = PaymentProcess
@@ -71,7 +73,15 @@ class PaymentProcessSerializer(serializers.ModelSerializer):
             "decided_at",
             "created_at",
             "updated_at",
+            "erp_state",
         ]
+
+    def get_erp_state(self, obj: PaymentProcess) -> str:
+        from documents.services.erp_flow import STATE_NONE, erp_states_for
+
+        if obj.status != PaymentProcess.Status.CONFIRMED:
+            return STATE_NONE
+        return erp_states_for([obj.invoice_id]).get(obj.invoice_id, STATE_NONE)
 
     def get_decided_by(self, obj: PaymentProcess) -> str | None:
         return obj.decided_by.get_username() if obj.decided_by else None

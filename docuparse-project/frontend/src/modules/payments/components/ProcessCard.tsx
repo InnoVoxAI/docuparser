@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Columns2 } from 'lucide-react'
-import { formatDate } from '../../../shared/utils'
+import { ERP_STATE_LABELS, erpStateTone, formatDate } from '../../../shared/utils'
 import type { Decision, PaymentProcess } from '../schemas/payments'
 import { describeCoverage, formatMoney, ORIGIN_LABELS } from '../utils'
 import { DocumentCompareDialog } from './DocumentCompareDialog'
@@ -35,6 +35,14 @@ export function ProcessCard({ process, canDecide, busy, onDecide, onUndo }: Prop
                     >
                         <Columns2 size={14} aria-hidden="true" /> Ver documentos
                     </button>
+                    {process.status === 'CONFIRMED' ? (
+                        <span
+                            className={`rounded-full px-2 py-0.5 font-semibold ${erpStateTone(process.erp_state)}`}
+                            title="A despesa deste processo no Superlógica"
+                        >
+                            Superlógica: {ERP_STATE_LABELS[process.erp_state]}
+                        </span>
+                    ) : null}
                     {process.decided_by ? (
                         <span>
                             {process.status === 'CONFIRMED' ? 'Confirmado' : 'Rejeitado'} por {process.decided_by} em{' '}

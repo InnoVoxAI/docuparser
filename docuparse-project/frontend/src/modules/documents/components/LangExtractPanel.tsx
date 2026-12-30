@@ -14,6 +14,7 @@ export function LangExtractPanel({
     onRunExtract,
     fieldRows,
     onFieldRowsChange,
+    fieldErrors = {},
     fillHeight = false,
 }: {
     documentId: string
@@ -25,6 +26,8 @@ export function LangExtractPanel({
     onRunExtract: () => void | Promise<unknown>
     fieldRows: FieldRow[]
     onFieldRowsChange: (rows: FieldRow[]) => void
+    /** Mensagem por nome de campo apontado pela conferência do Superlógica. */
+    fieldErrors?: Record<string, string>
     /** Cabeçalho e rodapé ficam fixos; só a grade de campos rola por dentro. */
     fillHeight?: boolean
 }) {
@@ -105,6 +108,7 @@ export function LangExtractPanel({
                             row={row}
                             onChangeValue={(value) => updateValue(index, value)}
                             onRemove={() => removeRow(index)}
+                            error={fieldErrors[row.name]}
                         />
                     ))}
                 </div>

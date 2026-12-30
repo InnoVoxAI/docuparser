@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api } from '../../../shared/lib/http'
-import { asApiError, readError } from '../../../shared/utils'
+import { asApiError, describeApiCode, readError } from '../../../shared/utils'
 import { parseFieldEntry } from '../utils'
 import type { Document, ExtractionFieldVersion, FieldRow, FieldVersionsResponse, SaveMessage } from '../types'
 
@@ -53,7 +53,10 @@ export function useFieldVersioning({
             await onValidated()
         } catch (requestError) {
             const statusCode = asApiError(requestError).response?.status
-            if (statusCode === 409) {
+            const locked = asApiError(requestError).response?.data?.code === 'document_locked'
+            if (locked) {
+                setSaveMessage({ tone: 'error', text: describeApiCode('document_locked') })
+            } else if (statusCode === 409) {
                 const active = asApiError(requestError).response?.data?.active_version_number
                 setSaveMessage({
                     tone: 'error',

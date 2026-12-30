@@ -14,17 +14,21 @@ function spanClassFor(value: string): string {
 }
 
 /** Um campo extraído na grade da tela de Validação: rótulo legível (não a
- * chave técnica) acima de um valor editável, com um "x" pra remover o campo. */
+ * chave técnica) acima de um valor editável, com um "x" pra remover o campo.
+ * `error` destaca o campo que a conferência do Superlógica apontou. */
 export function ExtractedFieldCell({
     row,
     onChangeValue,
     onRemove,
+    error = '',
 }: {
     row: FieldRow
     onChangeValue: (value: string) => void
     onRemove: () => void
+    error?: string
 }) {
     const label = humanizeFieldName(row.name)
+    const errorId = `field-error-${row.name}`
     return (
         <div className={spanClassFor(row.value)}>
             {/* min-h reserva espaço pra 2 linhas — sem isso, um rótulo longo numa
@@ -32,14 +36,20 @@ export function ExtractedFieldCell({
             desalinhando com os campos vizinhos de rótulo curto. items-end
             cola o texto no input em vez de deixar o vão sobrar entre eles. */}
             <div className="mb-1 flex min-h-8 items-end">
-                <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{label}</span>
+                <span
+                    className={`text-xs font-semibold uppercase tracking-wide ${error ? 'text-red-700' : 'text-zinc-500'}`}
+                >
+                    {label}
+                </span>
             </div>
             <div className="relative">
                 <input
                     value={row.value}
                     onChange={(event) => onChangeValue(event.target.value)}
-                    className="input pr-8"
+                    className={`input pr-8 ${error ? 'border-red-400 bg-red-50' : ''}`}
                     aria-label={label}
+                    aria-invalid={error ? true : undefined}
+                    aria-describedby={error ? errorId : undefined}
                 />
                 <button
                     type="button"
@@ -50,6 +60,11 @@ export function ExtractedFieldCell({
                     <X size={14} aria-hidden="true" />
                 </button>
             </div>
+            {error ? (
+                <p id={errorId} className="mt-1 text-xs text-red-700">
+                    {error}
+                </p>
+            ) : null}
         </div>
     )
 }

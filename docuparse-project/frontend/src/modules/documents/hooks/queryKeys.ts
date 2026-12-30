@@ -18,4 +18,5 @@ export const classificationKeys = {
 export const erpKeys = {
     all: ['erp'] as const,
     detail: (documentId: string) => [...erpKeys.all, 'detail', documentId] as const,
+    check: (documentId: string) => [...erpKeys.all, 'check', documentId] as const,
 }

@@ -7,10 +7,14 @@ Ordem de segurança, da mais barata à que fala com o ERP:
 3. dry-run: registra o que seria enviado e para;
 4. credenciais e fornecedor (só leitura no ERP);
 5. consulta de duplicidade (só leitura no ERP);
-6. marca "envio iniciado" no banco e só então faz o POST.
+6. marca "envio iniciado" no banco e só então faz o POST;
+7. anexa os comprovantes (PDF da nota e dos boletos) à despesa criada.
 
 O passo 6 deixa o rastro que permite reconciliar uma resposta perdida: na próxima
 tentativa o passo 5 acha a despesa no ERP e o conector marca como enviada, sem reenviar.
+O passo 7 também roda na reconciliação (a resposta perdida veio antes dos anexos) e
+grava um marcador ao terminar, porque anexar duas vezes duplica os arquivos no ERP.
+Falha nos anexos não desfaz a despesa: ela fica enviada, com o aviso do que faltou.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from documents.models import (
     IntegrationSettings,
 )
 from documents.services.erp_retry import FINGERPRINT_KEY, STARTED_KEY
+from docuparse_storage import get_storage
 from erp_import.credentials import (
     CredentialsError,
     SuperlogicaTokens,
@@ -37,13 +42,16 @@ from erp_import.sources.base import SourceAuthError, SourceError
 from erp_import.sources.superlogica import SuperlogicaClient
 
 from erp_export import payload as contract
-from erp_export.draft import ExpenseDraft, build_draft
+from erp_export.draft import Attachment, ExpenseDraft, build_draft
 from erp_export.errors import DraftInvalid, ExportError
-from erp_export.lookup import Reader, find_existing_expense, resolve_supplier_id
+from erp_export.lookup import Reader, find_existing_expense, resolve_supplier
 from erp_export.policy import WritePolicy, evaluate_policy
 from erp_export.writer import SuperlogicaWriter
 
 logger = logging.getLogger(__name__)
+
+# Resultado dos anexos, gravado na tentativa assim que a chamada de anexar volta.
+ATTACHMENTS_KEY = "attachments"
 
 
 @dataclass(frozen=True)
@@ -95,7 +103,7 @@ def _clear_started(attempt: ERPIntegrationAttempt) -> None:
 
 def _dry_run(attempt: ERPIntegrationAttempt, draft: ExpenseDraft) -> ConnectorResult:
     # Monta o corpo só para provar que o mapeamento não quebra; ele não é guardado.
-    contract.build_expense_body(draft, supplier_id="dry-run")
+    contract.build_expense_body(draft, contract.Supplier("dry-run", draft.supplier_name))
     preview = draft.summary()
     _save_attempt(
         attempt,
@@ -103,6 +111,98 @@ def _dry_run(attempt: ERPIntegrationAttempt, draft: ExpenseDraft) -> ConnectorRe
         response_payload={"dry_run": True, "preview": preview},
     )
     return ConnectorResult("dry_run", detail={"preview": preview})
+
+
+def _read_file(attachment: Attachment) -> tuple[bytes | None, str]:
+    """Bytes do PDF no armazenamento, ou o motivo de não poder anexá-lo."""
+    try:
+        content = get_storage().get_bytes(attachment.file_uri)
+    except Exception:
+        return None, "Arquivo não encontrado no armazenamento."
+    if len(content) > contract.MAX_FILE_BYTES:
+        return None, "Arquivo maior que 15 MB, o limite do Superlógica."
+    return content, ""
+
+
+def _attach_documents(
+    attempt: ERPIntegrationAttempt,
+    draft: ExpenseDraft,
+    supplier: contract.Supplier,
+    expense_id: str,
+    writer: SuperlogicaWriter,
+) -> dict[str, Any]:
+    """Envia os PDFs do processo e os anexa à despesa. Nunca levanta.
+
+    `status`: `ok` (todos anexados), `partial` (algum ficou de fora) ou `failed`
+    (nenhum anexado). Já anexados numa tentativa anterior: devolve o que foi gravado.
+    """
+    done = (attempt.response_payload or {}).get(ATTACHMENTS_KEY)
+    if done:
+        return done
+
+    file_ids: list[str] = []
+    attached: list[str] = []
+    skipped: list[dict[str, str]] = []
+    for attachment in draft.attachments:
+        content, reason = _read_file(attachment)
+        if content is None:
+            skipped.append({"document_id": attachment.document_id, "reason": reason})
+            continue
+        try:
+            file_ids.append(
+                writer.upload_file(
+                    attachment.filename,
+                    content,
+                    attachment.content_type,
+                    responsible_id=supplier.id,
+                )
+            )
+            attached.append(attachment.document_id)
+        except ExportError as error:
+            skipped.append(
+                {"document_id": attachment.document_id, "reason": error.message}
+            )
+
+    if file_ids:
+        try:
+            writer.attach_files(expense_id, file_ids)
+        except ExportError as error:
+            # Os arquivos ficaram no ERP sem ligação com a despesa.
+            skipped.extend(
+                {"document_id": doc_id, "reason": error.message} for doc_id in attached
+            )
+            attached = []
+
+    if not skipped:
+        status = "ok"
+    elif attached:
+        status = "partial"
+    else:
+        status = "failed"
+    result = {"status": status, "attached": attached, "skipped": skipped}
+    payload = dict(attempt.response_payload or {})
+    payload[ATTACHMENTS_KEY] = result
+    _save_attempt(attempt, response_payload=payload)
+    if skipped:
+        logger.warning(
+            "erp_attachments_incomplete document_id=%s status=%s skipped=%s",
+            draft.document_id,
+            status,
+            len(skipped),
+        )
+    return result
+
+
+def _condominium_refused(policy: WritePolicy, condominium_id: str) -> ExportError | None:
+    """Sandbox no host de produção: só os condomínios de teste podem receber despesa."""
+    if not policy.allowed_condominiums:
+        return None
+    if str(condominium_id).strip().lower() in policy.allowed_condominiums:
+        return None
+    return ExportError(
+        "mode_blocked",
+        "O modo teste só lança despesas nos condomínios de teste autorizados.",
+    )
 
 
 def _send(
@@ -119,7 +219,7 @@ def _send(
 
     try:
         reader = reader_factory(tokens, policy.base_url)
-        supplier_id = resolve_supplier_id(reader, draft.supplier_tax_id)
+        supplier = resolve_supplier(reader, draft.supplier_tax_id)
         existing_id = find_existing_expense(reader, draft)
     except ExportError as error:
         return _failed(error)
@@ -138,7 +238,19 @@ def _send(
     if existing_id:
         if reconciling:
             # O envio anterior foi aceito, só a resposta se perdeu: não reenviar.
-            return ConnectorResult("sent", external_id=existing_id, reconciled=True)
+            attachments = _attach_documents(
+                attempt,
+                draft,
+                supplier,
+                existing_id,
+                writer_factory(tokens, policy.base_url),
+            )
+            return ConnectorResult(
+                "sent",
+                external_id=existing_id,
+                reconciled=True,
+                detail={ATTACHMENTS_KEY: attachments},
+            )
         return _failed(
             ExportError(
                 "duplicate_in_erp",
@@ -162,7 +274,11 @@ def _send(
                 )
             )
 
-    body = contract.build_expense_body(draft, supplier_id)
+    body = contract.build_expense_body(draft, supplier)
+    # Segunda conferência, no corpo que vai de fato ao ERP.
+    refused = _condominium_refused(policy, body.get(contract.CONDOMINIUM_KEY, ""))
+    if refused:
+        return _failed(refused)
     _mark_started(attempt, draft.fingerprint())
     writer = writer_factory(tokens, policy.base_url)
     try:
@@ -171,7 +287,12 @@ def _send(
         if not error.outcome_unknown:
             _clear_started(attempt)
         return _failed(error)
-    return ConnectorResult("sent", external_id=result.external_id)
+    attachments = _attach_documents(
+        attempt, draft, supplier, result.external_id, writer
+    )
+    return ConnectorResult(
+        "sent", external_id=result.external_id, detail={ATTACHMENTS_KEY: attachments}
+    )
 
 
 def execute(
@@ -204,4 +325,7 @@ def execute(
         return _dry_run(attempt, draft)
     if not policy.send_allowed:
         return _failed(ExportError("mode_blocked", policy.blocked_reason))
+    refused = _condominium_refused(policy, draft.condominium_external_id)
+    if refused:
+        return _failed(refused)
     return _send(attempt, draft, policy, reader_factory, writer_factory)

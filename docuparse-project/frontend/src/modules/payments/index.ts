@@ -1,3 +1,5 @@
 export { PaymentsRoutes } from './routes'
-export { paymentKeys, usePendingPaymentCount } from './hooks'
+export { PAYMENTS_PATH, paymentKeys, useDocumentPaymentMatch, usePendingPaymentCount } from './hooks'
 export { PaymentsView } from './components/PaymentsView'
+export { DocumentCompareDialog } from './components/DocumentCompareDialog'
+export type { PaymentProcess } from './schemas/payments'

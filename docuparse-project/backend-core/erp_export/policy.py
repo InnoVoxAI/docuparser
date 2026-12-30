@@ -6,7 +6,10 @@ que o conector consulta, e todo padrão aqui é o mais seguro:
 - `disabled` e `mock` nunca abrem conexão com o ERP.
 - `dry_run` (ligado por padrão) monta e valida o payload e não envia.
 - `sandbox` só envia para um host listado em `SUPERLOGICA_SANDBOX_HOSTS` (vazio por
-  padrão) e nunca para o host de produção.
+  padrão). O host de produção só é aceito quando também está nessa lista e
+  `SUPERLOGICA_SANDBOX_CONDOMINIUMS` lista os condomínios de teste: o Superlógica não
+  tem host de teste próprio, a licença de teste fica no mesmo host. O conector então
+  recusa qualquer despesa de condomínio fora dessa lista.
 - `live` exige as quatro condições juntas: habilitação do tenant, a variável
   `SUPERLOGICA_LIVE_WRITES=1`, o contrato de escrita verificado no spike
   (`payload.CONTRACT_VERIFIED`) e o host de produção.
@@ -25,6 +28,7 @@ from erp_export import payload
 
 PRODUCTION_HOST = "api.superlogica.net"
 SANDBOX_HOSTS_ENV = "SUPERLOGICA_SANDBOX_HOSTS"
+SANDBOX_CONDOMINIUMS_ENV = "SUPERLOGICA_SANDBOX_CONDOMINIUMS"
 LIVE_WRITES_ENV = "SUPERLOGICA_LIVE_WRITES"
 DEFAULT_PRODUCTION_URL = f"https://{PRODUCTION_HOST}/v2/condor"
 
@@ -40,15 +44,22 @@ class WritePolicy:
     # Motivo da recusa quando o modo exige envio e uma trava o impede.
     blocked_reason: str
     base_url: str
+    # Sandbox no host de produção: só estes condomínios (ids do ERP) podem receber
+    # despesa. Vazio quando não há restrição por condomínio.
+    allowed_condominiums: frozenset[str] = frozenset()
 
 
 def _host(url: str) -> str:
     return (urlparse(url).hostname or "").lower()
 
 
-def _sandbox_hosts(environ: Mapping[str, str]) -> set[str]:
-    raw = environ.get(SANDBOX_HOSTS_ENV, "")
-    return {item.strip().lower() for item in raw.split(",") if item.strip()}
+def _env_list(environ: Mapping[str, str], name: str) -> frozenset[str]:
+    raw = environ.get(name, "")
+    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+
+
+def _sandbox_hosts(environ: Mapping[str, str]) -> frozenset[str]:
+    return _env_list(environ, SANDBOX_HOSTS_ENV)
 
 
 def _blocked_reason(
@@ -60,9 +71,10 @@ def _blocked_reason(
         if not base_url:
             return "Informe a URL do ambiente de teste do Superlógica.", base_url
         host = _host(base_url)
-        if host == PRODUCTION_HOST:
+        if host == PRODUCTION_HOST and not _env_list(environ, SANDBOX_CONDOMINIUMS_ENV):
             return (
-                "O modo teste não pode apontar para o ambiente de produção do Superlógica.",
+                "O modo teste só aponta para o ambiente de produção do Superlógica com "
+                f"os condomínios de teste listados em {SANDBOX_CONDOMINIUMS_ENV}.",
                 base_url,
             )
         if host not in _sandbox_hosts(environ):
@@ -106,12 +118,16 @@ def evaluate_policy(
 
     dry_run = bool(getattr(config, "superlogica_dry_run", True))
     reason, base_url = _blocked_reason(config, environ, verified)
+    allowed_condominiums: frozenset[str] = frozenset()
+    if mode == Mode.SANDBOX and _host(base_url) == PRODUCTION_HOST:
+        allowed_condominiums = _env_list(environ, SANDBOX_CONDOMINIUMS_ENV)
     return WritePolicy(
         mode=mode,
         dry_run=dry_run,
         send_allowed=not dry_run and not reason,
         blocked_reason=reason,
         base_url=base_url,
+        allowed_condominiums=allowed_condominiums,
     )
 
 

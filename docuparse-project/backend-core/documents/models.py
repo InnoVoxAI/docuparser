@@ -364,6 +364,24 @@ class IntegrationSettings(TimeStampedModel):
     superlogica_live_enabled = models.BooleanField(default=False)
 
 
+# Confiança mínima (0-1) para a aprovação automática de um documento.
+AUTO_APPROVAL_MIN_CONFIDENCE = 0.9
+
+
+class ApprovalSettings(TimeStampedModel):
+    """Aprovação automática, por tenant. Desligada por padrão.
+
+    Ligada, os documentos que terminam a extração com confiança de pelo menos
+    `AUTO_APPROVAL_MIN_CONFIDENCE` são aprovados sem o operador, e os processos
+    de pagamento sugeridos pelo matching são confirmados quando a nota e todos os
+    boletos já estão aprovados e passam pelo mesmo critério.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    auto_approve_documents = models.BooleanField(default=False)
+    auto_approve_payments = models.BooleanField(default=False)
+
+
 class OCRSettings(TimeStampedModel):
     class Engine(models.TextChoices):
         DOCLING = "docling", "Docling"

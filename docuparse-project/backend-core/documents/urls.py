@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .erp_views import (
+    document_erp_check_view,
     document_erp_confirm_view,
     document_erp_retry_view,
     document_erp_view,
@@ -15,6 +16,7 @@ from .payment_views import (
     payment_processes_view,
 )
 from .views import (
+    approval_settings_view,
     classify_text_view,
     diagnostics_view,
     document_delete_view,
@@ -76,6 +78,11 @@ urlpatterns = [
     ),
     path("documents/<uuid:document_id>/erp", document_erp_view, name="document-erp"),
     path(
+        "documents/<uuid:document_id>/erp/check",
+        document_erp_check_view,
+        name="document-erp-check",
+    ),
+    path(
         "documents/<uuid:document_id>/erp/confirm",
         document_erp_confirm_view,
         name="document-erp-confirm",
@@ -105,6 +112,7 @@ urlpatterns = [
         "settings/integrations", integration_settings_view, name="integration-settings"
     ),
     path("settings/ocr", ocr_settings_view, name="ocr-settings"),
+    path("settings/approval", approval_settings_view, name="approval-settings"),
     path("settings/email", email_settings_view, name="email-settings"),
     path("payment-processes", payment_processes_view, name="payment-processes"),
     path(

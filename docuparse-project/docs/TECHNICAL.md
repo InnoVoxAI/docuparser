@@ -725,6 +725,41 @@ confirmada pelos dois modelos é página em branco. Texto incompleto gera WARNIN
 `ocr_completeness` (None nos outros engines e quando o fallback não substituiu o texto do
 Docling). O core loga WARNING `ocr_text_incomplete` e grava o resumo em `ocr.completeness` no
 JSON do texto bruto, que aparece no `ocr_metadata` do detalhe do documento. O status não muda.
+
+### Leitura em faixas e qualidade do texto (boletos Banese e CREA-PE)
+
+Dois boletos reais voltavam ruins e marcados `complete=true`: o do Banese (boleto pequeno em
+imagem no meio de uma página de manual) trazia só os rótulos (Vencimento, Nosso número, Valor),
+e o escaneado do CREA-PE trocava dígitos por letras (`3O/O5/2OZG`, `OZ.SIZ.SSS/SOOI-ZO`), pulava
+a coluna da esquerda (CNPJ, endereço e CEP do beneficiário) e terminava num laço `BSOBBZI…`.
+
+- **Causa principal:** `frequency_penalty: 0.3` no payload do OCR. Num OCR os dígitos se repetem
+  muito, e a penalidade empurrava o modelo para letras parecidas e, no limite, para fora dos
+  valores. Foi removida; com ela fora, o qwen2.5-vl-72b lê os valores dos dois boletos.
+- **Faixas** (`infrastructure/page_regions.py`): a página é recortada para o conteúdo e, se for
+  alta (≥ 1000 px e altura > 0,75 × largura), cortada em faixas horizontais (A4 em retrato dá 2)
+  no meio do maior espaço em branco perto de cada corte, para não partir linha de texto. Região
+  mais estreita que 1600 px é ampliada (até 2,5×), para o boleto pequeno embutido. Lida inteira,
+  a página do CREA-PE perdia a coluna da esquerda, mesmo sem a penalidade. Os tokens de imagem
+  acompanham os pixels, então o custo é o mesmo; são duas chamadas por página, em série.
+- **Qualidade** (`infrastructure/ocr_quality.py`, `assess_ocr_text`): `labels_only` (3+ rótulos
+  de boleto e nenhuma data nem valor), `repetition_loop` (trecho de 2–80 caracteres repetido 8+
+  vezes, somando 200+) e `garbled_numbers` (2+ datas, CNPJs ou valores escritos com O, I, Z, S,
+  B, G, D no lugar de dígitos). O laço é cortado na resposta (`cap_repetition_loops`) e a página
+  fica marcada.
+- **Releitura:** página com problema é relida uma vez em faixas mais finas (n+1, mínimo 2,
+  máximo 4), se faltarem 60 s ou mais para o prazo do documento. Fica a leitura com menos
+  problemas; o que sobrar vai para `pages_low_quality` e `quality_issues` em
+  `_meta.completeness`, com `complete=false`. Cada página leva `bands` e, quando houve,
+  `quality_retry` (`issues_before`, `issues_after`, `skipped`).
+- **Rede de segurança:** `process_document` roda `assess_ocr_text` no texto final de qualquer
+  engine. Com problema, `ocr_completeness` vira `complete=false` com `text_quality_issues`
+  (criando o resumo para os engines que não medem completude) e o ocr loga
+  `ocr_text_low_quality`. O core inclui os dois campos no WARNING `ocr_text_incomplete`; o
+  aviso do front (`OcrIncompleteAlert`) mostra a linha genérica para esse caso.
+
+Testes: `tests/test_ocr_quality.py` (sem rede) e `tests/test_real_pdf_ocr.py`, cujos testes no
+OpenRouter só rodam com `RUN_REAL_OCR=1` e os PDFs montados (instruções no próprio arquivo).
 ---
 
 ## Extração de campos com LLM (backend-ocr `/api/v1/extract`)
@@ -1288,13 +1323,14 @@ A despesa de um documento aprovado é lançada no Superlógica pelo pacote `erp_
 Travas, todas obrigatórias para um envio real:
 
 - **`superlogica_dry_run`** (ligado por padrão): monta e valida a despesa e não envia. Fica na tela de integrações.
-- **Sandbox:** só envia a um host listado em `SUPERLOGICA_SANDBOX_HOSTS` (vazio por padrão) e nunca ao host de produção.
+- **Sandbox:** só envia a um host listado em `SUPERLOGICA_SANDBOX_HOSTS` (vazio por padrão). O Superlógica não tem host de teste próprio, então o host de produção só é aceito se também estiver nessa lista **e** `SUPERLOGICA_SANDBOX_CONDOMINIUMS` listar os condomínios de teste; o conector recusa despesa de qualquer outro condomínio (antes da consulta e de novo no corpo do POST).
 - **Live:** exige a habilitação do tenant (`erp_live_writes`, nunca pela API), `SUPERLOGICA_LIVE_WRITES=1` no servidor e o contrato de escrita verificado em ambiente de teste (`erp_export/payload.py: CONTRACT_VERIFIED`, hoje `False`).
 - O escritor só conhece um endpoint de escrita (`POST despesas`), nunca repete um POST sozinho e nunca registra token nem corpo.
 
 | Variável | Padrão | Descrição |
 |---|---|---|
 | `SUPERLOGICA_SANDBOX_HOSTS` | vazio | Hosts autorizados para o modo `sandbox`, separados por vírgula |
+| `SUPERLOGICA_SANDBOX_CONDOMINIUMS` | vazio | Ids (do ERP) dos condomínios de teste em que o modo `sandbox` pode lançar no host de produção, separados por vírgula |
 | `SUPERLOGICA_LIVE_WRITES` | desligado | `1` libera o envio real no servidor (ainda exige a habilitação do tenant) |
 
 O conector roda em processo (fila de segundo plano do core, como OCR e extração), sem depender

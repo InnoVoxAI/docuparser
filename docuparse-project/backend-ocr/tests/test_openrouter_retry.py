@@ -281,6 +281,7 @@ def test_image_pdf_reports_failed_and_truncated_pages(monkeypatch):
         "pages_total": 4,
         "pages_failed": ["page_2", "page_4"],
         "pages_truncated": ["page_3"],
+        "pages_low_quality": [],
     }
 
 
@@ -331,6 +332,7 @@ def test_process_document_exposes_completeness_and_deadline(monkeypatch):
         "pages_total": 2,
         "pages_failed": ["page_2"],
         "pages_truncated": [],
+        "pages_low_quality": [],
     }
     engine = FakeEngine({"raw_text": "texto", "_meta": {"completeness": completeness}})
     monkeypatch.setattr(process_module, "classify_document", lambda *_: "scanned_image")

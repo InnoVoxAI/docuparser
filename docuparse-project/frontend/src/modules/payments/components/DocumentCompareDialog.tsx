@@ -16,14 +16,17 @@ interface Props {
     initialBoletoId?: string
     /** Ações do analista (confirmar, rejeitar), para decidir sem sair do popup. */
     footer?: ReactNode
+    /** Abre a validação de um documento. Sem ela, vai à Visão Geral e volta para Pagamentos. */
+    onOpenValidation?: (documentId: string) => void
     onClose: () => void
 }
 
 /** Popup com a nota e os boletos lado a lado, como na validação, e a conferência no topo. */
-export function DocumentCompareDialog({ invoice, boletos, initialBoletoId, footer, onClose }: Props) {
+export function DocumentCompareDialog({ invoice, boletos, initialBoletoId, footer, onOpenValidation, onClose }: Props) {
     useBodyScrollLock()
     const { hasPermission } = useAuth()
-    const openValidation = useOpenValidation()
+    const goToValidation = useOpenValidation()
+    const openValidation = onOpenValidation ?? goToValidation
     // Só quem pode validar documentos vê o atalho para corrigi-los.
     const fixer = (id: string) =>
         hasPermission('documents.validate')

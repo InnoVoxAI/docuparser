@@ -28,6 +28,7 @@ export function process(overrides: Partial<PaymentProcess> = {}): PaymentProcess
         decided_by: null,
         decided_at: null,
         created_at: '2026-11-10T10:05:00Z',
+        erp_state: 'none',
         ...overrides,
     }
 }

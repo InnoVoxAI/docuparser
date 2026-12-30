@@ -15,6 +15,10 @@ from docuparse_storage import document_ocr_raw_text_key, get_storage
 from models.classifier import classify
 
 from documents.models import Document, DocumentStatusChanged, ExtractionResult
+from documents.services.auto_approval import (
+    auto_approve_document_safely,
+    auto_confirm_payments_safely,
+)
 from documents.services.langextract_client import (
     LangExtractClient,
     extraction_metadata,
@@ -100,18 +104,22 @@ def process_document_ocr(
 
     raw_text = result.get("raw_text") or result.get("raw_text_fallback") or ""
     raw_text_formatted = result.get("raw_text_formatted", "")
-    # AR-89: páginas que o OCR não conseguiu ler (429 esgotado, JSON ilegível)
-    # ou que vieram truncadas. O documento segue, mas o texto fica marcado.
+    # AR-89: páginas que o OCR não conseguiu ler (429 esgotado, JSON ilegível),
+    # que vieram truncadas ou com texto ruim (só rótulos, laço de repetição,
+    # dígitos trocados por letras). O documento segue, mas o texto fica marcado.
     ocr_completeness = result.get("ocr_completeness")
     if isinstance(ocr_completeness, dict) and ocr_completeness.get("complete") is False:
         logger.warning(
             "ocr_processor: ocr_text_incomplete | document_id=%s | tenant=%s | "
-            "pages_total=%s | pages_failed=%s | pages_truncated=%s",
+            "pages_total=%s | pages_failed=%s | pages_truncated=%s | "
+            "pages_low_quality=%s | text_quality_issues=%s",
             document_id,
             tenant_slug,
             ocr_completeness.get("pages_total"),
             ",".join(ocr_completeness.get("pages_failed") or []) or "-",
             ",".join(ocr_completeness.get("pages_truncated") or []) or "-",
+            ",".join(ocr_completeness.get("pages_low_quality") or []) or "-",
+            ",".join(ocr_completeness.get("text_quality_issues") or []) or "-",
         )
 
     _log_step(
@@ -368,7 +376,10 @@ def auto_extract_after_ocr(document: Document, *, guard_from=None) -> str | None
         raise
 
     run_classification_safely(document)
+    # Depois da classificação: o pedido ao ERP já sai com condomínio e conta.
+    auto_approve_document_safely(document)
     run_payment_matching_safely(document)
+    auto_confirm_payments_safely(document)
     return None
 
 

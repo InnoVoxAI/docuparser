@@ -56,7 +56,25 @@
 - Afirmação incorreta de um scout, já corrigida: `process_document_view` é POST e não GET.
   O problema dele é estar sem autenticação.
 
-## Próxima sessão (estado em 2026-12-02, 36ª sessão)
+## Próxima sessão (estado em 2026-12-02, 36ª sessão, depois do deploy)
+
+**0.0.20 no ar em hml e prod** (bump `1235015`; `dev` → `staging` → `main` pelo usuário; CI de
+`main` 46925322653 verde, deploy na ordem ocr → core → com). No repo k8s, o passo 1 (#16) e o passo 2
+(#17) foram mergeados **juntos, antes do build**, e não depois do smoke como abaixo. Não houve efeito:
+o core da 0.0.19 só perderia `LANGEXTRACT_SERVICE_URL` se reiniciasse antes da 0.0.20.
+
+**Smoke de hml ok:** pods Ready sem restart (o ocr subiu 5 min antes do core), `EXTRACTION_MODEL`
+no pod do ocr, `/ready` do ocr com os 6 motores (AR-72), CronJobs `Completed`, job 67 `extraction`
+done na 1ª tentativa sem 404. O deployment `docuparser-langextract` já não existe em hml.
+
+**Falta:**
+- Em hml, conferir os campos do documento `aaca6dce…` na UI e o fim do job 68. Apagar o
+  `svc/docuparser-langextract` e a `networkpolicy/docuparser-langextract-ingress`, se ainda existirem
+  (`--ignore-not-found`).
+- Em prod (`docuparser`), o mesmo smoke e a mesma limpeza.
+
+O plano abaixo fica como histórico do desenho.
+
 
 **AR-50..53 feitos em `dev` (`3644b05`), sem deploy.** O langextract-service foi fundido
 no backend-ocr (`POST /api/v1/extract`), e o core chama `{BACKEND_OCR_URL}/api/v1/extract`. A

@@ -3,8 +3,8 @@ import type { ErpState } from '../../shared/utils'
 
 export type { Paginated }
 
-// "classification" é a última caixa do diagrama (acontece depois da validação
-// humana e segue fora da plataforma) — estática, como "register".
+// "classification" é a última caixa do diagrama: depois da validação humana, mostra
+// a conferência local do documento contra o que o Superlógica exige.
 export type StepKey = 'register' | 'ocr' | 'extraction' | 'validation_decision' | 'classification'
 
 /**
@@ -140,6 +140,24 @@ export interface ProcessStep {
     executions: StepExecution[]
     /** Só em `ocr` e `extraction`; null sem job ativo. */
     active_job?: ActiveJob | null
+    /** Só em `classification`, depois da aprovação: a conferência local contra o
+     * Superlógica (o detalhe completo vem de GET /documents/:id/erp/check). */
+    check?: StepErpCheck | null
+}
+
+/** Resumo da conferência que a caixa "Classificação" precisa. */
+export interface StepErpCheck {
+    /** awaiting_payment: dados conferidos, a despesa espera o match em Pagamentos. */
+    status: 'compliant' | 'non_compliant' | 'not_applicable' | 'awaiting_payment'
+    errors: { code: string }[]
+}
+
+/** O agrupamento de pagamento do documento (nota fiscal e boletos), só com o que a
+ * caixa "Match de pagamento" lê. Vem de `/payment-processes?document_id=`. */
+export interface PaymentMatch {
+    status: 'PENDING' | 'CONFIRMED' | 'REJECTED'
+    invoice: { id: string; original_filename: string }
+    boletos: { id: string }[]
 }
 
 export interface ProcessPipeline {

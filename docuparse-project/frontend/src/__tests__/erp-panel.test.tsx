@@ -62,7 +62,7 @@ describe('Painel do lançamento no ERP', () => {
         serve(erp())
         renderPanel()
         const panel = await screen.findByLabelText('Lançamento no ERP')
-        expect(within(panel).getByText('Aguardando confirmação')).toBeInTheDocument()
+        expect(within(panel).getByText('Aguardando envio')).toBeInTheDocument()
         expect(within(panel).getByText('Edifício Exemplo')).toBeInTheDocument()
         expect(within(panel).getByText('Fornecedor Exemplo LTDA')).toBeInTheDocument()
         expect(within(panel).getByText('2.1.02 Manutenção')).toBeInTheDocument()
@@ -270,5 +270,58 @@ describe('Painel do lançamento no ERP', () => {
         renderPanel()
         expect(await screen.findByText('Enviando ao ERP...')).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Enviar ao ERP' })).not.toBeInTheDocument()
+    })
+})
+
+describe('Painel do lançamento no ERP - processo de pagamento', () => {
+    it('sem o match confirmado explica que a despesa vai pelo processo de pagamento', async () => {
+        serve(erp({ state: 'awaiting_payment', summary: null, can_confirm: false }))
+        renderPanel()
+        const panel = await screen.findByLabelText('Lançamento no ERP')
+        expect(within(panel).getByText('Aguardando match')).toBeInTheDocument()
+        expect(within(panel).getByText(/quando o\s+match for confirmado em Pagamentos/)).toBeInTheDocument()
+        expect(within(panel).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    it('no boleto do processo mostra a despesa da nota, sem botões', async () => {
+        serve(erp({ state: 'sent', invoice_id: 'nf-1', external_id: '9001', can_confirm: false }))
+        renderPanel()
+        const panel = await screen.findByLabelText('Lançamento no ERP')
+        expect(within(panel).getByText(/o envio é feito pela\s+nota/)).toBeInTheDocument()
+        expect(within(panel).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    it('mostra os comprovantes no resumo e avisa quando algum não foi anexado', async () => {
+        serve(
+            erp({
+                state: 'sent',
+                external_id: '9001',
+                can_confirm: false,
+                summary: { ...summary, attachments: ['nota.pdf', 'boleto.pdf'] },
+                attachments: {
+                    status: 'partial',
+                    attached: ['nf-1'],
+                    skipped: [{ document_id: 'b-1', reason: 'Arquivo maior que 15 MB, o limite do Superlógica.' }],
+                },
+            }),
+        )
+        renderPanel()
+        const panel = await screen.findByLabelText('Lançamento no ERP')
+        expect(within(panel).getByText('nota.pdf')).toBeInTheDocument()
+        expect(within(panel).getByText(/algum comprovante não foi anexado/)).toBeInTheDocument()
+        expect(within(panel).getByText(/maior que 15 MB/)).toBeInTheDocument()
+    })
+
+    it('com todos os comprovantes anexados, diz isso', async () => {
+        serve(
+            erp({
+                state: 'sent',
+                external_id: '9001',
+                can_confirm: false,
+                attachments: { status: 'ok', attached: ['nf-1', 'b-1'], skipped: [] },
+            }),
+        )
+        renderPanel()
+        expect(await screen.findByText('Nota fiscal e boletos anexados como comprovante.')).toBeInTheDocument()
     })
 })

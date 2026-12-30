@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ERP_STATES } from '../../../shared/utils'
 
 export const PROCESS_STATUSES = ['PENDING', 'CONFIRMED', 'REJECTED'] as const
 export type ProcessStatus = (typeof PROCESS_STATUSES)[number]
@@ -27,6 +28,8 @@ export const paymentProcessSchema = z.object({
     decided_by: z.string().nullable(),
     decided_at: z.string().nullable(),
     created_at: z.string(),
+    // A despesa do processo no Superlógica (o estado é o da nota, que a lança).
+    erp_state: z.enum(ERP_STATES).default('none'),
 })
 
 export const paymentProcessPageSchema = z.object({

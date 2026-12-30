@@ -113,3 +113,91 @@ describe('ProcessBreakdown - acessibilidade', () => {
         expect(classificationItem).not.toHaveTextContent('Concluído')
     })
 })
+
+describe('ProcessBreakdown - caixa Classificação', () => {
+    function approved(status: StepStatus, check: ProcessStep['check']): ProcessPipeline {
+        const data = pipeline({ ocr: 'OK', extraction: 'OK', validation_decision: 'OK' })
+        data.steps = data.steps.map((step) => (step.key === 'classification' ? { ...step, status, check } : step))
+        return data
+    }
+
+    it('com pendências vira botão que abre a validação', async () => {
+        const onOpenValidation = vi.fn()
+        const { container } = render(
+            <ProcessBreakdown
+                pipeline={approved('ERROR', { status: 'non_compliant', errors: [{ code: 'amount_missing' }] })}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={onOpenValidation}
+            />,
+        )
+        const button = await screen.findByRole('button', { name: /Classificação/ })
+        expect(button).toHaveTextContent('1 pendência')
+        expect(button).toHaveTextContent('Corrigir na validação')
+        button.click()
+        expect(onOpenValidation).toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('conferida não é clicável e não diz que o ERP aceitou', async () => {
+        render(
+            <ProcessBreakdown
+                pipeline={approved('OK', { status: 'compliant', errors: [] })}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={vi.fn()}
+            />,
+        )
+        expect(await screen.findByLabelText('Classificação: Dados conferidos')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Classificação/ })).not.toBeInTheDocument()
+    })
+})
+
+describe('ProcessBreakdown - caixa Match de pagamento', () => {
+    const ingested = () => pipeline({ ocr: 'OK', extraction: 'OK' })
+
+    it('com match vira botão que abre os documentos', async () => {
+        const onOpenMatch = vi.fn()
+        const { container } = render(
+            <ProcessBreakdown
+                pipeline={ingested()}
+                match={{
+                    status: 'CONFIRMED',
+                    invoice: { id: 'd1', original_filename: 'doc.pdf' },
+                    boletos: [{ id: 'b1' }],
+                }}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={vi.fn()}
+                onOpenMatch={onOpenMatch}
+            />,
+        )
+        const button = await screen.findByRole('button', { name: /Match de pagamento/ })
+        expect(button).toHaveTextContent('Processo confirmado')
+        expect(button).toHaveTextContent('Ver documentos')
+        button.click()
+        expect(onOpenMatch).toHaveBeenCalled()
+        expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('com erro na Classificação não é clicável, mesmo com match', async () => {
+        const data = pipeline({ ocr: 'OK', extraction: 'OK', validation_decision: 'OK', classification: 'ERROR' })
+        render(
+            <ProcessBreakdown
+                pipeline={data}
+                match={{
+                    status: 'CONFIRMED',
+                    invoice: { id: 'd1', original_filename: 'doc.pdf' },
+                    boletos: [{ id: 'b1' }],
+                }}
+                onOpenLogs={vi.fn()}
+                onOpenValidation={vi.fn()}
+            />,
+        )
+        expect(await screen.findByLabelText('Match de pagamento: Aguardando')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Match de pagamento/ })).not.toBeInTheDocument()
+    })
+
+    it('sem match fica carregando e não é clicável', async () => {
+        render(<ProcessBreakdown pipeline={ingested()} match={null} onOpenLogs={vi.fn()} onOpenValidation={vi.fn()} />)
+        expect(await screen.findByLabelText('Match de pagamento: Em andamento')).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /Match de pagamento/ })).not.toBeInTheDocument()
+    })
+})

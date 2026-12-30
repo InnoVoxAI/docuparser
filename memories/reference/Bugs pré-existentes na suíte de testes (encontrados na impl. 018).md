@@ -87,3 +87,16 @@ entre apps mantendo o nome.
 
 - relates_to [[Catálogo global de tipos de documento (schemas/layouts) compartilhado entre tenants]]
 - relates_to [[018 Catálogo global de tipos de documento — implementação]]
+
+## Vitest: três testes de navegação falham com Node 24 no host (2026-12-12)
+
+Falham também num checkout limpo de `dev` (8dcdf00), rodando `npm run test:run` no host com
+Node 24.14:
+
+- `src/__tests__/flows.test.tsx` > Upload > envia um documento manual e mostra a confirmação
+- `src/__tests__/screens.test.tsx` > navega por rotas reais ao clicar nos itens de menu
+- `src/modules/registry/__tests__/registry-screens.test.tsx` > sincroniza e leva à confirmação
+
+O log mostra `TypeError: RequestInit: Expected signal ("AbortSignal {}") to be an instance of
+AbortSignal`: a navegação do React Router no jsdom usa um `AbortSignal` que o `fetch`
+(undici) do Node não reconhece. Não investigado além disso.

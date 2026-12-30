@@ -1,10 +1,16 @@
 import { api } from '../../../shared/lib/http'
-import { erpDetailSchema, type ErpDetail } from '../schemas/erp'
+import { erpCheckSchema, erpDetailSchema, type ErpCheck, type ErpDetail } from '../schemas/erp'
 
 /** Estado do lançamento da despesa no ERP e o resumo do que será enviado. */
 export async function fetchErpDetail(documentId: string): Promise<ErpDetail> {
     const response = await api.get<unknown>(`/documents/${documentId}/erp`)
     return erpDetailSchema.parse(response.data)
+}
+
+/** Confere o documento contra o que o Superlógica exige. Não envia nada nem exige aprovação. */
+export async function fetchErpCheck(documentId: string): Promise<ErpCheck> {
+    const response = await api.get<unknown>(`/documents/${documentId}/erp/check`)
+    return erpCheckSchema.parse(response.data)
 }
 
 /** O analista confirma o envio. O backend registra quem confirmou e quando. */

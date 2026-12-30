@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from uuid import UUID
 
@@ -10,7 +11,20 @@ from django.utils import timezone
 from events import PaymentProcessConfirmedEvent, PaymentProcessRejectedEvent
 from events.schemas import PaymentProcessDecisionData
 
-from documents.models import Document, DocumentEvent, PaymentProcess
+from documents.models import (
+    Document,
+    DocumentEvent,
+    ERPIntegrationAttempt,
+    PaymentProcess,
+)
+
+logger = logging.getLogger(__name__)
+
+# Tentativa que já foi (ou pode ter ido) ao ERP: a despesa não muda mais.
+_ERP_COMMITTED = (
+    ERPIntegrationAttempt.Status.REQUESTED,
+    ERPIntegrationAttempt.Status.SENT,
+)
 
 _OPEN_OR_DECIDED = (
     PaymentProcess.Status.PENDING,
@@ -111,11 +125,46 @@ def _locked_pending(process_id: UUID) -> PaymentProcess:
     return process
 
 
+def _refuse_if_already_in_erp(invoice_id, boleto_ids) -> None:
+    """A despesa da nota já foi ao ERP, ou um boleto foi lançado sozinho (fluxo antigo):
+    incorporar agora mudaria uma despesa que o ERP já tem ou a lançaria duas vezes."""
+    attempts = ERPIntegrationAttempt.objects.filter(status__in=_ERP_COMMITTED)
+    if attempts.filter(document_id=invoice_id).exists():
+        raise PaymentProcessError(
+            "invoice_already_sent",
+            "A despesa desta nota fiscal já foi enviada ao Superlógica e não recebe "
+            "novos boletos. Rejeite este agrupamento e ajuste a despesa no ERP.",
+        )
+    if attempts.filter(document_id__in=boleto_ids).exists():
+        raise PaymentProcessError(
+            "boleto_already_sent",
+            "Algum boleto deste agrupamento já foi lançado sozinho no Superlógica.",
+        )
+
+
+def _send_despesa(process: PaymentProcess) -> None:
+    """Envia a despesa do processo recém-confirmado, se tudo já está aprovado.
+
+    Uma falha aqui não desfaz a confirmação: a despesa fica aguardando e pode ser
+    enviada pelo painel do ERP da nota.
+    """
+    from documents.services.erp_flow import send_process_if_ready
+
+    try:
+        send_process_if_ready(process)
+    except Exception:
+        logger.exception(
+            "payment_process_send_failed", extra={"process_id": str(process.pk)}
+        )
+
+
 def confirm_process(process_id: UUID, user) -> PaymentProcess:
-    """Operador confirma: o grupo vira processo de pagamento.
+    """Operador confirma: o grupo vira processo de pagamento e, se a nota e todos os
+    boletos já estão aprovados, a despesa vai ao Superlógica.
 
     Se a nota já tem processo confirmado (boletos que chegaram depois), os boletos são
-    incorporados a ele. Os boletos confirmados saem dos outros pendentes.
+    incorporados a ele, desde que a despesa ainda não tenha ido ao ERP. Os boletos
+    confirmados saem dos outros pendentes.
     """
     with transaction.atomic():
         process = _locked_pending(process_id)
@@ -138,6 +187,7 @@ def confirm_process(process_id: UUID, user) -> PaymentProcess:
                 "boleto_taken",
                 "Algum boleto já foi confirmado em outro processo de pagamento.",
             )
+        _refuse_if_already_in_erp(process.invoice_id, boleto_ids)
 
         now = timezone.now()
         existing = PaymentProcess.objects.filter(
@@ -167,7 +217,8 @@ def confirm_process(process_id: UUID, user) -> PaymentProcess:
             user,
             sorted(process.boletos.values_list("pk", flat=True)),
         )
-        return process
+    _send_despesa(process)
+    return process
 
 
 def reject_process(process_id: UUID, user) -> PaymentProcess:

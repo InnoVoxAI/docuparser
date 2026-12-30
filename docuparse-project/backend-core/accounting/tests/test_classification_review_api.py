@@ -110,11 +110,12 @@ class ClassificationReviewAPITests(TenantAPITestCase):
         events = self.document.events.filter(event_type="document.classified")
         assert events.count() == 2
 
-    def test_decided_documents_no_longer_accept_changes(self) -> None:
+    def test_rejected_or_sent_documents_no_longer_accept_changes(self) -> None:
+        # Aprovado e ainda não enviado continua corrigível (documents/tests/test_erp_check).
         run_classification(self.document)
         for decided in (
-            Document.Status.APPROVED,
             Document.Status.REJECTED,
+            Document.Status.ERP_INTEGRATION_REQUESTED,
             Document.Status.ERP_SENT,
         ):
             Document.objects.filter(pk=self.document.pk).update(status=decided)
@@ -124,9 +125,9 @@ class ClassificationReviewAPITests(TenantAPITestCase):
             self.document.events.filter(event_type="document.classified").count() == 1
         )
 
-    def test_decided_documents_keep_their_condominium(self) -> None:
+    def test_sent_documents_keep_their_condominium(self) -> None:
         Document.objects.filter(pk=self.document.pk).update(
-            status=Document.Status.APPROVED
+            status=Document.Status.ERP_SENT
         )
         other = Condominium.objects.create(name="Edifício Outro")
         response = self.client.put(

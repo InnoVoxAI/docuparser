@@ -8,6 +8,7 @@ from condominiums.permissions import CondominiumPermission
 from django.db.models import ExpressionWrapper, F, FloatField, ProtectedError, Q
 from django.shortcuts import get_object_or_404
 from documents.models import Document
+from documents.services.erp_flow import corrections_allowed
 from rest_framework import status
 from rest_framework.decorators import (
     api_view,
@@ -281,25 +282,17 @@ def _rule_detail(request: Request, rule: SupplierRule, context: dict) -> Respons
     return Response(SupplierRuleSerializer(serializer.save()).data)
 
 
-# Depois da decisão do operador o documento segue para o ERP: conta e condomínio
-# deixam de ser editáveis.
-LOCKED_STATUSES = frozenset(
-    {
-        Document.Status.APPROVED,
-        Document.Status.REJECTED,
-        Document.Status.ERP_INTEGRATION_REQUESTED,
-        Document.Status.ERP_SENT,
-        Document.Status.ERP_FAILED,
-    }
-)
-
-
 def _locked_response(document: Document) -> Response | None:
-    if document.status not in LOCKED_STATUSES:
+    """Conta e condomínio travam quando o documento foi rejeitado ou já foi ao ERP.
+
+    Aprovado e ainda não enviado continua corrigível (ver `corrections_allowed`).
+    """
+    if corrections_allowed(document):
         return None
     return Response(
         {
-            "detail": "O documento já foi decidido e não aceita mais alterações de classificação."
+            "detail": "O documento já foi rejeitado ou enviado ao ERP e não aceita mais alterações de classificação.",
+            "code": "document_locked",
         },
         status=status.HTTP_409_CONFLICT,
     )

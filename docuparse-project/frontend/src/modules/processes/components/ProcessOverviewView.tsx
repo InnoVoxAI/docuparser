@@ -5,14 +5,16 @@ import { Plus, Workflow } from 'lucide-react'
 import { Alert, EmptyState, Pagination, SearchInput } from '../../../shared/components'
 import { uploadManualDocument } from '../../../shared/lib/upload'
 import { readError, VALIDATION_DRAWER_PARAM } from '../../../shared/utils'
+import { AutoApprovalToggle } from '../../settings'
 import { processKeys } from '../hooks/queryKeys'
 import { useProcessesQuery } from '../hooks/useProcessesQuery'
 import { ProcessFilters } from './ProcessFilters'
 import { ProcessTable } from './ProcessTable'
 import { ValidationDrawer } from './ValidationDrawer'
 
-/** Página inicial do app: tabela de processos, busca e filtro por status e
- * acesso ao envio de um novo documento. Sem cabeçalho/sidebar — só o conteúdo. */
+/** Página inicial do app: tabela de processos, busca e filtro por status, o
+ * checkbox "Aprovação automática" de documentos e o envio de um novo
+ * documento. Sem cabeçalho/sidebar — só o conteúdo. */
 export function ProcessOverviewView() {
     const {
         data,
@@ -72,7 +74,8 @@ export function ProcessOverviewView() {
                     <ProcessFilters selected={statusGroup} onChange={setStatusGroup} />
                     <SearchInput value={search} onChange={setSearch} placeholder="Buscar por nome do arquivo..." />
                 </div>
-                <div>
+                <div className="flex items-end gap-4">
+                    <AutoApprovalToggle kind="documents" variant="inline" />
                     <input
                         ref={fileInputRef}
                         type="file"
@@ -114,7 +117,12 @@ export function ProcessOverviewView() {
                 </div>
             )}
             {validateId ? (
-                <ValidationDrawer documentId={validateId} onClose={closeDrawer} onValidated={handleValidated} />
+                <ValidationDrawer
+                    documentId={validateId}
+                    onClose={closeDrawer}
+                    onValidated={handleValidated}
+                    onCorrected={() => queryClient.invalidateQueries({ queryKey: processKeys.all })}
+                />
             ) : null}
         </div>
     )
